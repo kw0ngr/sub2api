@@ -537,16 +537,10 @@ func TestExtractGeminiUsage(t *testing.T) {
 			wantNil: true,
 		},
 		{
-			// gjson 对 null 返回 Exists()=true，因此函数不会返回 nil，
-			// 而是返回全零的 ClaudeUsage。
+			// 空/占位 usageMetadata 不得覆盖流里已经测到的用量。
 			name:    "null usageMetadata — gjson Exists 为 true",
 			input:   `{"usageMetadata":null}`,
-			wantNil: false,
-			wantUsage: &ClaudeUsage{
-				InputTokens:          0,
-				OutputTokens:         0,
-				CacheReadInputTokens: 0,
-			},
+			wantNil: true,
 		},
 		{
 			name:    "零值字段",
@@ -730,5 +724,21 @@ func TestParseGeminiRateLimitResetTime(t *testing.T) {
 					tt.approxDelta, delta, *got, now)
 			}
 		})
+	}
+}
+
+func TestExtractGeminiUsageIgnoresEmptyMetadata(t *testing.T) {
+	if got := extractGeminiUsage([]byte(`{"usageMetadata":{}}`)); got != nil {
+		t.Fatalf("empty usageMetadata must not overwrite measured usage, got %+v", got)
+	}
+	got := extractGeminiUsage([]byte(`{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4,"cachedContentTokenCount":3,"thoughtsTokenCount":2}}`))
+	if got == nil {
+		t.Fatal("expected usage counters")
+	}
+	if got.InputTokens != 7 || got.OutputTokens != 6 || got.CacheReadInputTokens != 3 {
+		t.Fatalf("usage = %+v", got)
+	}
+	if zero := extractGeminiUsage([]byte(`{"usageMetadata":{"candidatesTokenCount":0}}`)); zero == nil || zero.OutputTokens != 0 {
+		t.Fatalf("explicit zero is a valid usage count, got %+v", zero)
 	}
 }

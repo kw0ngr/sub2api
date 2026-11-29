@@ -30,11 +30,40 @@ func TestCurrentProviderPricingOverridesStaleRemoteAndKeepsFlashAliases(t *testi
 	require.InDelta(t, .044e-6, pro.CacheReadInputTokenCost, 1e-12)
 	for _, model := range []string{"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash", "gemini-3.8-flash-high"} {
 		price := svc.GetModelPricing(model)
-		require.InDelta(t, .75e-6, price.InputCostPerToken, 1e-12)
-		require.InDelta(t, 3.75e-6, price.OutputCostPerToken, 1e-12)
-		require.InDelta(t, 1.35e-6, price.InputCostPerTokenPriority, 1e-12)
+		fallback := NewBillingService(nil, nil).getFallbackPricing(model)
+		require.Equal(t, price.InputCostPerToken, fallback.InputPricePerToken)
+		require.Equal(t, price.OutputCostPerToken, fallback.OutputPricePerToken)
+		require.Equal(t, price.InputCostPerTokenPriority, fallback.InputPricePerTokenPriority)
 	}
 	require.Nil(t, currentProviderPricing("deepseek-unknown"))
+}
+
+func TestGeminiFlashPricingCutover(t *testing.T) {
+	deadline := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+	before, after := geminiFlashPricing(deadline.Add(-time.Nanosecond)), geminiFlashPricing(deadline)
+	require.InDelta(t, .75e-6, before.InputCostPerToken, 1e-12)
+	require.InDelta(t, 1.5e-6, after.InputCostPerToken, 1e-12)
+	require.InDelta(t, 7.5e-6, after.OutputCostPerToken, 1e-12)
+	require.InDelta(t, .15e-6, after.CacheReadInputTokenCost, 1e-12)
+	require.InDelta(t, 13.5e-6, after.OutputCostPerTokenPriority, 1e-12)
+}
+
+func TestGPT62LongContextIncludesCacheWritesInThreshold(t *testing.T) {
+	svc := NewBillingService(nil, nil)
+	for _, tc := range []struct {
+		written               int
+		wantInput, wantOutput float64
+	}{
+		{72_000, .2, .01},
+		{72_001, .4, .015},
+	} {
+		cost, err := svc.CalculateCost("gpt-6.2-sol", UsageTokens{
+			InputTokens: 100_000, CacheReadTokens: 100_000, CacheCreationTokens: tc.written, OutputTokens: 1_000,
+		}, 1)
+		require.NoError(t, err)
+		require.InDelta(t, tc.wantInput, cost.InputCost, 1e-12)
+		require.InDelta(t, tc.wantOutput, cost.OutputCost, 1e-12)
+	}
 }
 
 func TestGeminiArgonPricingAndEffort(t *testing.T) {

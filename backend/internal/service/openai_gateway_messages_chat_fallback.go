@@ -61,9 +61,7 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	}
 
 	responsesReq.Model = upstreamModel
-	if openai.RequiresResponsesForToolCalls(upstreamModel) && anthropicReq.OutputConfig != nil && anthropicReq.OutputConfig.Effort == "max" && responsesReq.Reasoning != nil {
-		responsesReq.Reasoning.Effort = "max"
-	}
+	applyMappedAnthropicReasoningEffort(responsesReq.Reasoning, upstreamModel, &anthropicReq)
 
 	chatReq, err := apicompat.ResponsesToChatCompletionsRequest(responsesReq)
 	if err != nil {

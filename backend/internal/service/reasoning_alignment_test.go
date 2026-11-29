@@ -10,10 +10,56 @@ import (
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/apicompat"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
+
+func TestDeepSeekReasoningUsesOfficialEffortScale(t *testing.T) {
+	account := &Account{Platform: PlatformDeepSeek, Type: AccountTypeAPIKey}
+	svc := &OpenAIGatewayService{cfg: &config.Config{}}
+	for raw, want := range map[string]string{"minimal": "low", "low": "low", "medium": "high", "xhigh": "high", "max": "max", "ultra": "max", "none": "none"} {
+		body := []byte(`{"model":"deepseek-flash","reasoning":{"effort":"` + raw + `"},"messages":[]}`)
+		req, err := svc.buildUpstreamRequestOpenAICompatibleChatCompletions(context.Background(), nil, account, body, "test")
+		require.NoError(t, err)
+		actual, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		require.False(t, gjson.GetBytes(actual, "reasoning").Exists(), raw)
+		if want == "none" {
+			require.Equal(t, "disabled", gjson.GetBytes(actual, "thinking.type").Str, raw)
+			require.False(t, gjson.GetBytes(actual, "reasoning_effort").Exists(), raw)
+		} else {
+			require.Equal(t, want, gjson.GetBytes(actual, "reasoning_effort").Str, raw)
+		}
+		require.Equal(t, want, *extractEffectiveOpenAIReasoningEffortFromBody(account, body, "deepseek-flash"))
+	}
+}
+
+func TestDeepSeekMessagesBridgeDefaultAndDisabledThinking(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{`{"model":"deepseek-flash","messages":[]}`, "high"},
+		{`{"model":"deepseek-flash","messages":[],"output_config":{"effort":"max"}}`, "max"},
+		{`{"model":"deepseek-flash","messages":[],"thinking":{"type":"disabled"}}`, "none"},
+	} {
+		var request apicompat.AnthropicRequest
+		require.NoError(t, json.Unmarshal([]byte(tc.body), &request))
+		converted, err := apicompat.AnthropicToResponses(&request)
+		require.NoError(t, err)
+		applyMappedAnthropicReasoningEffort(converted.Reasoning, request.Model, &request)
+		require.Equal(t, tc.want, converted.Reasoning.Effort)
+	}
+}
+
+func TestMessagesMaxUsesMappedUpstreamModelCapability(t *testing.T) {
+	request := &apicompat.AnthropicRequest{Model: "claude-sonnet-4-6", OutputConfig: &apicompat.AnthropicOutputConfig{Effort: "max"}}
+	for model, want := range map[string]string{"gpt-5.6-sol": "max", "gpt-6.2-astra": "max", "gpt-5.5": "xhigh"} {
+		converted, err := apicompat.AnthropicToResponses(request)
+		require.NoError(t, err)
+		applyMappedAnthropicReasoningEffort(converted.Reasoning, model, request)
+		require.Equal(t, want, converted.Reasoning.Effort)
+	}
+}
 
 func TestResponsesBridgeSendsPerTurnEffortToGemini(t *testing.T) {
 	const request = `{"model":"gemini-4-neon","input":[{"type":"configuration_update","reasoning":{"effort":"max"}},{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}],"reasoning":{"effort":"low"}}`

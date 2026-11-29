@@ -66,12 +66,12 @@ func TestOpenAIOfficialPricingMatrix(t *testing.T) {
 			}
 
 			t.Run("long context boundary", func(t *testing.T) {
-				boundary := UsageTokens{InputTokens: 271996, CacheCreationTokens: 3, CacheReadTokens: 4, OutputTokens: 5}
+				boundary := UsageTokens{InputTokens: 271993, CacheCreationTokens: 3, CacheReadTokens: 4, OutputTokens: 5}
 				boundaryCost, err := fallbackBilling.CalculateCost(tc.model, boundary, 1)
 				require.NoError(t, err)
 				assertTask4Cost(t, boundaryCost, boundary, tc, 1, 1, 1)
 
-				above := UsageTokens{InputTokens: 271997, CacheCreationTokens: 3, CacheReadTokens: 4, OutputTokens: 5}
+				above := UsageTokens{InputTokens: 271994, CacheCreationTokens: 3, CacheReadTokens: 4, OutputTokens: 5}
 				aboveCost, err := dynamicBilling.CalculateCost(tc.model, above, 1)
 				require.NoError(t, err)
 				assertTask4Cost(t, aboveCost, above, tc, 1, 2, 1.5)

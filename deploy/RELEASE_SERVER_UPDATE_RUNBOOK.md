@@ -97,7 +97,7 @@ git diff --check
 - DeepSeek 当前 Flash ID 是 `deepseek-flash`（V4.1）；旧 `deepseek-v4-flash` / `deepseek-v4-flash-vision-exp` 保留兼容，并使用同一 Flash 价格。默认价格采用官方峰时基准，未自动应用上游按时段/节假日变化的折扣；渠道自定义价格仍优先。
 - DeepSeek V4.1 的客户端显示名可使用 `deepseek-v4.1-flash`，官方 API 仍须发送 `deepseek-flash`。只对官方 `api.deepseek.com` 归一化旧/新 Flash 别名；第三方渠道须实测其原生模型 ID，不套用官方 ID。兼容渠道的 OpenAI base URL 常含 `/v1`，Anthropic 测试拼接 `/v1/messages` 前须去除末尾 `/v1`，避免 `/v1/v1/messages`。账户 `3210` 的 HubCore 入口使用 `https://api.hubcore.cn/v1`，Flash 别名映射到该上游原生 `deepseek-v4.1-flash`；根路径返回 HTML 200 不算推理成功。
 - DeepSeek 回归须覆盖 Chat/Responses 的 402：账号停调后返回未提交响应的换号错误；命名或 `required` 工具选择须复用原生 Messages 的思考兼容处理，普通 `auto` 调用仍保留 `max` 和思考回传。
-- Gemini 3.6–3.8 Flash 的本地促销价格截止 2026-12-31，须在 2027-01-01 前重新核实官方价格。
+- Gemini 默认价按 Google AI Studio 价表核对：Carbon 与 Argon 的标准输入/缓存读取/输出于 2026-12-01 从 $2/$0.10/$10 切为 $4/$0.20/$20（每百万 token），两者 Priority 均为标准价的 1.8 倍；Hydrogen Priority 为 $2.70/$0.135/$13.50。3.6、3.8 Flash 于 2027-01-01 上调至 $1.50/$0.15/$7.50；当前价表未列出独立的 3.7 Flash 新价格，保留现有兜底。网关按 UTC 切换，不改渠道自定义价、不重算历史账单。
 - GLM `1113` 表示所选上游入口没有可用资源，不是普通短限流；只暂停该协议账号，不能联动禁用相同 Key 的其他协议账号。Coding Plan 的 OpenAI base URL 使用 `https://open.bigmodel.cn/api/coding/paas/v4`，须真实推理通过后才改配置和恢复。`/models=200` 不能单独恢复调度；本地等待队列满须记录为网关 routing 错误，不能填写伪造的上游 429。原始业务码保存在错误详情 `provider_error_code`。
 - 原始 Key 批量导入勾选验证时，新账号须在入库时即不可调度；仅验证成功后恢复。健康任务冲突、网络错误、权限或限额未解决时保持停调，不能把 `created` 当成 `valid`。短十六进制 `sk-` Key 须明确 `platform,key` 或 `key,base_url`，`# deepseek` 等注释不会设置平台。OpenRouter/DeepSeek 余额只能作为辅助信号，须真实 Chat 完成；正余额小于 1 不应误禁用，DeepSeek 优先遵循 `is_available`。Grok 验证复用原生 Responses 探活及 CLI 头，须收到完成事件。发布前保存尚在内存的健康任务结果，待任务完成再升级；导入与目标分组绑定是两件事，未匹配 `platform-default` 时保留未分组，不擅自改原有生产分组。
 

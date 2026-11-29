@@ -40,10 +40,10 @@ func TestGeminiCarbonHydrogenEffortDoesNotDowngradeHydrogen(t *testing.T) {
 }
 
 func TestGeminiCarbonHydrogenFallbackPricing(t *testing.T) {
-	deadline := time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
-	require.InDelta(t, 2e-6, geminiCarbonPricing(deadline.Add(-time.Second)).InputCostPerToken, 1e-12)
-	require.InDelta(t, 4e-6, geminiCarbonPricing(deadline).InputCostPerToken, 1e-12)
-	require.InDelta(t, 10e-6, geminiCarbonPricing(deadline.Add(-time.Second)).InputCostPerTokenPriority, 1e-12)
+	require.Equal(t, currentProviderPricing("gemini-4-argon"), currentProviderPricing("gemini-4-carbon"))
+	deadline := time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
+	require.InDelta(t, 3.6e-6, geminiArgonPricing(deadline.Add(-time.Second)).InputCostPerTokenPriority, 1e-12)
+	require.InDelta(t, 7.2e-6, geminiArgonPricing(deadline).InputCostPerTokenPriority, 1e-12)
 	for _, model := range []string{"gemini-4-carbon", "gemini-4-hydrogen", "models/gemini-4-hydrogen-xhigh"} {
 		p := (&PricingService{}).GetModelPricing(model)
 		require.NotNil(t, p, model)
@@ -55,6 +55,10 @@ func TestGeminiCarbonHydrogenFallbackPricing(t *testing.T) {
 		require.Equal(t, p.OutputCostPerTokenPriority, fallback.OutputPricePerTokenPriority)
 	}
 	require.InDelta(t, 1.5e-6, (&PricingService{}).GetModelPricing("gemini-4-hydrogen").InputCostPerToken, 1e-12)
+	cost, err := NewBillingService(nil, nil).CalculateCostWithServiceTier("models/gemini-4-hydrogen-xhigh",
+		UsageTokens{InputTokens: 1_000_000, CacheReadTokens: 1_000_000, OutputTokens: 1_000_000}, 1, "priority")
+	require.NoError(t, err)
+	require.InDelta(t, 16.335, cost.TotalCost, 1e-9)
 }
 
 func TestGeminiOpenAIRequestRemovesZCodeThinkingAliases(t *testing.T) {

@@ -377,7 +377,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	}
 	modelLower := strings.ToLower(model)
 	switch modelID := lastSegment(normalizeModelNameForPricing(modelLower)); modelID {
-	case "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen":
+	case "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash":
 		p := currentProviderPricing(modelID)
 		return &ModelPricing{
 			InputPricePerToken: p.InputCostPerToken, CacheReadPricePerToken: p.CacheReadInputTokenCost, OutputPricePerToken: p.OutputCostPerToken,
@@ -426,7 +426,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	}
 	for _, model := range []string{"gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"} {
 		if strings.Contains(modelLower, model) || strings.Contains(modelLower, strings.ReplaceAll(model, ".", "-")) {
-			return s.fallbackPrices[model]
+			return s.getFallbackPricing(model)
 		}
 	}
 	if strings.Contains(modelLower, "deepseek-v4-pro") {
@@ -875,7 +875,7 @@ func (s *BillingService) shouldApplySessionLongContextPricing(tokens UsageTokens
 	if pricing.LongContextInputMultiplier <= 1 && pricing.LongContextOutputMultiplier <= 1 {
 		return false
 	}
-	totalInputTokens := tokens.InputTokens + tokens.CacheReadTokens
+	totalInputTokens := tokens.InputTokens + tokens.CacheReadTokens + max(tokens.CacheCreationTokens, tokens.CacheCreation5mTokens+tokens.CacheCreation1hTokens)
 	return totalInputTokens > pricing.LongContextInputThreshold
 }
 

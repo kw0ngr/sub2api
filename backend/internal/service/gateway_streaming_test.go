@@ -42,7 +42,20 @@ func TestParseSSEUsage_MessageStart(t *testing.T) {
 	require.Equal(t, 100, usage.InputTokens)
 	require.Equal(t, 50, usage.CacheCreationInputTokens)
 	require.Equal(t, 200, usage.CacheReadInputTokens)
-	require.Equal(t, 0, usage.OutputTokens, "message_start 不应设置 output_tokens")
+	require.Equal(t, 0, usage.OutputTokens, "message_start 未携带 output_tokens")
+}
+
+func TestAnthropicMessageStartRetainsObservedOutputUsage(t *testing.T) {
+	svc := newMinimalGatewayService()
+	for name, parse := range map[string]func(string, *ClaudeUsage){"standard": svc.parseSSEUsage, "passthrough": svc.parseSSEUsagePassthrough} {
+		t.Run(name, func(t *testing.T) {
+			usage := &ClaudeUsage{}
+			parse(`{"type":"message_start","message":{"usage":{"input_tokens":2,"output_tokens":8,"cache_read_input_tokens":1000}}}`, usage)
+			require.Equal(t, ClaudeUsage{InputTokens: 2, OutputTokens: 8, CacheReadInputTokens: 1000}, *usage)
+			parse(`{"type":"message_delta","usage":{"output_tokens":20}}`, usage)
+			require.Equal(t, ClaudeUsage{InputTokens: 2, OutputTokens: 20, CacheReadInputTokens: 1000}, *usage)
+		})
+	}
 }
 
 func TestParseSSEUsage_MessageDelta(t *testing.T) {

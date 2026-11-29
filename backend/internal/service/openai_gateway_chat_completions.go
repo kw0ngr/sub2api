@@ -666,7 +666,6 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAICompatibleChatCompletio
 	body []byte,
 	token string,
 ) (*http.Request, error) {
-	body = ensureDeepSeekChatReasoningPlaceholders(account, body)
 	baseURL := account.GetOpenAIBaseURL()
 	if strings.TrimSpace(baseURL) == "" {
 		baseURL = DefaultAPIKeyBaseURL(account.Platform)
@@ -676,6 +675,10 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAICompatibleChatCompletio
 		return nil, err
 	}
 	targetURL := buildOpenAICompatibleChatCompletionsURL(account.Platform, validatedURL)
+	if isOfficialDeepSeekChatTarget(targetURL) {
+		body = normalizeDeepSeekChatThinking(body)
+	}
+	body = ensureDeepSeekChatReasoningPlaceholders(account, body)
 	body = s.restoreGeminiToolSignatures(ctx, c, account, body)
 	if isGeminiOpenAIChatTarget(account, targetURL) {
 		body = normalizeGeminiOpenAIChatRequest(body)
@@ -721,6 +724,33 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAICompatibleChatCompletio
 }
 
 const deepSeekChatReasoningPlaceholderText = " "
+
+func isOfficialDeepSeekChatTarget(target string) bool {
+	u, err := url.Parse(target)
+	return err == nil && u.Scheme == "https" && strings.EqualFold(u.Hostname(), "api.deepseek.com")
+}
+
+func normalizeDeepSeekChatThinking(body []byte) []byte {
+	raw := explicitResponsesReasoningEffort(body)
+	effort := normalizeDeepSeekReasoningEffort(raw)
+	out := body
+	var err error
+	if effort == "none" || gjson.GetBytes(body, "thinking.type").Str == "disabled" {
+		out, err = sjson.SetBytes(body, "thinking.type", "disabled")
+		if err == nil {
+			out, err = sjson.DeleteBytes(out, "reasoning_effort")
+		}
+	} else if effort != "" && gjson.GetBytes(body, "reasoning_effort").Str != effort {
+		out, err = sjson.SetBytes(body, "reasoning_effort", effort)
+	}
+	if err == nil && raw != "" && gjson.GetBytes(out, "reasoning").IsObject() {
+		out, err = sjson.DeleteBytes(out, "reasoning")
+	}
+	if err != nil {
+		return body
+	}
+	return out
+}
 
 func targetsDeepSeekAPIHost(account *Account) bool {
 	if account == nil {

@@ -205,6 +205,26 @@ func TestOpenAIGatewayServiceRecordUsage_ChatCacheWritesNotChargedAsFreshInput(t
 	}
 }
 
+func TestCacheWriteCountsAgreeAcrossOpenAIUsagePaths(t *testing.T) {
+	svc := &OpenAIGatewayService{}
+	cases := []struct {
+		json string
+		want OpenAIUsage
+	}{
+		{`{"usage":{"prompt_tokens":20,"completion_tokens":2,"prompt_tokens_details":{"cached_tokens":3,"cache_write_tokens":4}}}`, OpenAIUsage{InputTokens: 20, OutputTokens: 2, CacheReadInputTokens: 3, CacheCreationInputTokens: 4}},
+		{`{"type":"response.completed","usage":{"input_tokens":19,"output_tokens":7},"response":{"usage":{"input_tokens":20,"output_tokens":2,"cache_creation_input_tokens":4,"input_tokens_details":{"cached_tokens":3,"cache_write_tokens":0}}}}`, OpenAIUsage{InputTokens: 20, OutputTokens: 2, CacheReadInputTokens: 3}},
+		{`{"type":"response.completed","response":{"usage":{"input_tokens":20,"output_tokens":2,"cache_write_input_tokens":4}}}`, OpenAIUsage{InputTokens: 20, OutputTokens: 2, CacheCreationInputTokens: 4}},
+	}
+	for _, tc := range cases {
+		usage, ok := extractOpenAIUsageFromJSONBytes([]byte(tc.json))
+		require.True(t, ok)
+		require.Equal(t, tc.want, usage)
+		streamed := OpenAIUsage{}
+		svc.parseSSEUsage(tc.json, &streamed)
+		require.Equal(t, tc.want, streamed)
+	}
+}
+
 func max(a, b int) int {
 	if a > b {
 		return a

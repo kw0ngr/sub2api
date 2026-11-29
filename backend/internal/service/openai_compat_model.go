@@ -98,6 +98,43 @@ func validateOpenAIModelReasoningCompatRequest(body []byte, upstreamModel string
 	return nil
 }
 
+func applyMappedAnthropicReasoningEffort(reasoning *apicompat.ResponsesReasoning, model string, req *apicompat.AnthropicRequest) {
+	if reasoning == nil {
+		return
+	}
+	if !strings.HasPrefix(strings.ToLower(lastSegment(model)), "deepseek-") {
+		if req.OutputConfig != nil && normalizeEffortToken(req.OutputConfig.Effort) == "max" && openAIModelSupportsMaxReasoning(model) {
+			reasoning.Effort = "max"
+		}
+		return
+	}
+	if req.Thinking != nil && req.Thinking.Type == "disabled" {
+		reasoning.Effort = "none"
+		return
+	}
+	if req.OutputConfig != nil && strings.TrimSpace(req.OutputConfig.Effort) != "" {
+		// The generic Anthropic converter has already changed max to xhigh.
+		reasoning.Effort = req.OutputConfig.Effort
+	}
+	// DeepSeek's Messages bridge must not inherit the generic "medium" default.
+	reasoning.Effort = normalizeDeepSeekReasoningEffort(reasoning.Effort)
+}
+
+func normalizeDeepSeekReasoningEffort(effort string) string {
+	switch normalizeEffortToken(effort) {
+	case "medium", "high", "xhigh", "extrahigh":
+		return "high"
+	case "max", "ultra":
+		return "max"
+	case "low", "minimal":
+		return "low"
+	case "none":
+		return "none"
+	default:
+		return effort
+	}
+}
+
 func splitOpenAICompatReasoningModel(model string) (normalizedModel string, reasoningEffort string, ok bool) {
 	trimmed := strings.TrimSpace(model)
 	if trimmed == "" {

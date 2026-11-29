@@ -21,7 +21,7 @@ import (
 )
 
 var (
-	// ponytail: Google introductory rates expire 2026-12-31; refresh these fallbacks before 2027.
+	// Keep the last published rate for 3.7 Flash until its next rate is confirmed.
 	geminiFlash2026Pricing = &LiteLLMModelPricing{
 		InputCostPerToken: 0.75e-6, CacheReadInputTokenCost: 0.075e-6, OutputCostPerToken: 3.75e-6,
 		InputCostPerTokenPriority: 1.35e-6, CacheReadInputTokenCostPriority: 0.135e-6, OutputCostPerTokenPriority: 6.75e-6,
@@ -35,7 +35,7 @@ var (
 		},
 		"gemini-4-hydrogen": {
 			InputCostPerToken: 1.5e-6, CacheReadInputTokenCost: .075e-6, OutputCostPerToken: 7.5e-6,
-			InputCostPerTokenPriority: 7.5e-6, CacheReadInputTokenCostPriority: .375e-6, OutputCostPerTokenPriority: 37.5e-6,
+			InputCostPerTokenPriority: 2.7e-6, CacheReadInputTokenCostPriority: .135e-6, OutputCostPerTokenPriority: 13.5e-6,
 			LiteLLMProvider: "gemini", Mode: "chat", SupportsPromptCaching: true, SupportsServiceTier: true,
 		},
 		"gemini-3.6-flash": geminiFlash2026Pricing,
@@ -747,24 +747,23 @@ func (s *PricingService) GetIdentifiedModelPricing(modelName string) *LiteLLMMod
 func currentProviderPricing(model string) *LiteLLMModelPricing {
 	model = lastSegment(normalizeModelNameForPricing(strings.ToLower(strings.TrimSpace(model))))
 	switch model {
-	case "gemini-4-carbon":
-		return geminiCarbonPricing(time.Now())
-	case "gemini-4-argon":
+	case "gemini-4-carbon", "gemini-4-argon":
 		return geminiArgonPricing(time.Now())
+	case "gemini-3.6-flash", "gemini-3.8-flash":
+		return geminiFlashPricing(time.Now())
 	case "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp":
 		model = "deepseek-flash"
 	}
 	return currentProviderStaticPricing[model]
 }
 
-func geminiCarbonPricing(now time.Time) *LiteLLMModelPricing {
-	input, cached, output := 2e-6, .1e-6, 10e-6
-	if !now.Before(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)) {
-		input, cached, output = 4e-6, .2e-6, 20e-6
+func geminiFlashPricing(now time.Time) *LiteLLMModelPricing {
+	if now.Before(time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)) {
+		return geminiFlash2026Pricing
 	}
 	return &LiteLLMModelPricing{
-		InputCostPerToken: input, CacheReadInputTokenCost: cached, OutputCostPerToken: output,
-		InputCostPerTokenPriority: input * 5, CacheReadInputTokenCostPriority: cached * 5, OutputCostPerTokenPriority: output * 5,
+		InputCostPerToken: 1.5e-6, CacheReadInputTokenCost: .15e-6, OutputCostPerToken: 7.5e-6,
+		InputCostPerTokenPriority: 2.7e-6, CacheReadInputTokenCostPriority: .27e-6, OutputCostPerTokenPriority: 13.5e-6,
 		LiteLLMProvider: "gemini", Mode: "chat", SupportsPromptCaching: true, SupportsServiceTier: true,
 	}
 }

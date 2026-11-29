@@ -5477,13 +5477,9 @@ func (s *OpenAIGatewayService) parseSSEUsageBytes(data []byte, usage *OpenAIUsag
 	if usage == nil || len(data) == 0 || bytes.Equal(data, []byte("[DONE]")) {
 		return
 	}
-	if chatUsage := gjson.GetBytes(data, "usage"); chatUsage.Exists() && chatUsage.Type != gjson.Null {
-		if chatUsage.Get("prompt_tokens").Exists() || chatUsage.Get("completion_tokens").Exists() {
-			usage.InputTokens = int(gjson.GetBytes(data, "usage.prompt_tokens").Int())
-			usage.OutputTokens = int(gjson.GetBytes(data, "usage.completion_tokens").Int())
-			usage.CacheReadInputTokens = openAIChatCacheReadTokens(chatUsage)
-			return
-		}
+	if chatUsage, ok := openAIChatUsage(gjson.GetBytes(data, "usage")); ok {
+		*usage = chatUsage
+		return
 	}
 	eventType := gjson.GetBytes(data, "type").String()
 	if eventType != "response.completed" && eventType != "response.done" && eventType != "response.failed" &&
@@ -5500,41 +5496,43 @@ func extractOpenAIUsageFromJSONBytes(body []byte) (OpenAIUsage, bool) {
 	if len(body) == 0 || !gjson.ValidBytes(body) {
 		return OpenAIUsage{}, false
 	}
-	for _, usagePath := range []string{"usage", "response.usage"} {
-		if usage := gjson.GetBytes(body, usagePath); usage.Exists() && usage.Type != gjson.Null {
-			promptTokens := usagePath + ".prompt_tokens"
-			completionTokens := usagePath + ".completion_tokens"
-			if gjson.GetBytes(body, promptTokens).Exists() || gjson.GetBytes(body, completionTokens).Exists() {
-				cacheWrite := usage.Get("prompt_tokens_details.cache_write_tokens")
-				if !cacheWrite.Exists() || cacheWrite.Type == gjson.Null {
-					cacheWrite = usage.Get("prompt_tokens_details.cache_creation_tokens")
-				}
-				return OpenAIUsage{
-					InputTokens:              int(gjson.GetBytes(body, promptTokens).Int()),
-					OutputTokens:             int(gjson.GetBytes(body, completionTokens).Int()),
-					CacheReadInputTokens:     openAIChatCacheReadTokens(usage),
-					CacheCreationInputTokens: max(int(cacheWrite.Int()), 0),
-				}, true
-			}
-			values := gjson.GetManyBytes(
-				body,
-				usagePath+".input_tokens",
-				usagePath+".output_tokens",
-				usagePath+".input_tokens_details.cached_tokens",
-				usagePath+".output_tokens_details.image_tokens",
-			)
-			if !values[0].Exists() && !values[1].Exists() && !values[2].Exists() && !values[3].Exists() {
-				continue
-			}
-			return OpenAIUsage{
-				InputTokens:          int(values[0].Int()),
-				OutputTokens:         int(values[1].Int()),
-				CacheReadInputTokens: int(values[2].Int()),
-				ImageOutputTokens:    int(values[3].Int()),
-			}, true
+	for _, path := range []string{"response.usage", "usage"} {
+		usage := gjson.GetBytes(body, path)
+		if result, ok := openAIChatUsage(usage); ok {
+			return result, true
 		}
+		if !usage.IsObject() || (usage.Get("input_tokens").Type == gjson.Null &&
+			usage.Get("output_tokens").Type == gjson.Null &&
+			usage.Get("input_tokens_details.cached_tokens").Type == gjson.Null &&
+			usage.Get("output_tokens_details.image_tokens").Type == gjson.Null) {
+			continue
+		}
+		var parsed apicompat.ResponsesUsage
+		if err := json.Unmarshal([]byte(usage.Raw), &parsed); err != nil {
+			continue
+		}
+		result := copyOpenAIUsageFromResponsesUsage(&parsed)
+		result.ImageOutputTokens = int(usage.Get("output_tokens_details.image_tokens").Int())
+		return result, true
 	}
 	return OpenAIUsage{}, false
+}
+
+func openAIChatUsage(usage gjson.Result) (OpenAIUsage, bool) {
+	prompt, completion := usage.Get("prompt_tokens"), usage.Get("completion_tokens")
+	if prompt.Type == gjson.Null && completion.Type == gjson.Null {
+		return OpenAIUsage{}, false
+	}
+	cacheWrite := usage.Get("prompt_tokens_details.cache_write_tokens")
+	if cacheWrite.Type == gjson.Null {
+		cacheWrite = usage.Get("prompt_tokens_details.cache_creation_tokens")
+	}
+	return OpenAIUsage{
+		InputTokens:              int(prompt.Int()),
+		OutputTokens:             int(completion.Int()),
+		CacheReadInputTokens:     openAIChatCacheReadTokens(usage),
+		CacheCreationInputTokens: max(int(cacheWrite.Int()), 0),
+	}, true
 }
 
 func openAIChatCacheReadTokens(usage gjson.Result) int {
@@ -7273,6 +7271,16 @@ func extractOpenAIReasoningEffortFromBody(body []byte, modelCandidates ...string
 // a smaller effort vocabulary than OpenAI: low/medium/high collapse to high,
 // while xhigh/extrahigh/max collapse to max.
 func extractEffectiveOpenAIReasoningEffortFromBody(account *Account, body []byte, modelCandidates ...string) *string {
+	if account != nil && gjson.GetBytes(body, "thinking.type").Str == "disabled" {
+		base := strings.TrimSpace(account.GetOpenAIBaseURL())
+		if base == "" && account.Platform == PlatformDeepSeek {
+			base = DefaultAPIKeyBaseURL(PlatformDeepSeek)
+		}
+		if isOfficialDeepSeekChatTarget(base) {
+			value := "none"
+			return &value
+		}
+	}
 	if account == nil || !account.IsGLMOpenAICompatible() {
 		return extractOpenAIReasoningEffortFromBody(body, modelCandidates...)
 	}
@@ -7910,6 +7918,14 @@ func isOpenAIMinimalOrNoneEffort(raw string) bool {
 }
 
 func normalizeOpenAIReasoningEffortForModel(raw string, model string) string {
+	if strings.HasPrefix(strings.ToLower(lastSegment(strings.TrimSpace(model))), "deepseek-") {
+		switch effort := normalizeDeepSeekReasoningEffort(raw); effort {
+		case "none", "low", "high", "max":
+			return effort
+		default:
+			return ""
+		}
+	}
 	value := strings.ToLower(strings.TrimSpace(raw))
 	if value == "" {
 		return ""

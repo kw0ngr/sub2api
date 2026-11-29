@@ -116,9 +116,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	}
 
 	responsesReq.Model = upstreamModel
-	if openai.RequiresResponsesForToolCalls(upstreamModel) && anthropicReq.OutputConfig != nil && anthropicReq.OutputConfig.Effort == "max" && responsesReq.Reasoning != nil {
-		responsesReq.Reasoning.Effort = "max"
-	}
+	applyMappedAnthropicReasoningEffort(responsesReq.Reasoning, upstreamModel, &anthropicReq)
 	if previousResponseID != "" {
 		responsesReq.PreviousResponseID = previousResponseID
 		trimAnthropicCompatResponsesInputToLatestTurn(responsesReq)
