@@ -116,10 +116,8 @@ func TestOpenAIChatCompletionsCyberPolicyDoesNotSweepAccountPool(t *testing.T) {
 	router.ServeHTTP(recorder, req)
 
 	hits := upstream.hits()
-	require.Len(t, hits, openAICyberSafetyRetryMaxSwitches+1, "initial attempt plus three bounded account switches")
-	require.Len(t, mapFromAccountIDs(hits), len(hits), "each retry must use a different account")
-	require.Less(t, len(hits), len(accounts), "the remaining healthy pool must not be swept")
-	require.Equal(t, http.StatusBadGateway, recorder.Code)
+	require.Len(t, hits, 1, "cybersecurity 502 must not enter the account-switch retry queue")
+	require.Equal(t, http.StatusForbidden, recorder.Code)
 }
 
 func mapFromAccountIDs(ids []int64) map[int64]struct{} {

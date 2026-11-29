@@ -21,6 +21,11 @@ func isGeminiOpenAIChatTarget(account *Account, target string) bool {
 
 // normalizeGeminiOpenAIChatRequest 在真实签名回填之后执行。
 func normalizeGeminiOpenAIChatRequest(body []byte) []byte {
+	if gjson.GetBytes(body, "max_tokens").Exists() && gjson.GetBytes(body, "max_completion_tokens").Exists() {
+		if next, err := sjson.DeleteBytes(body, "max_tokens"); err == nil {
+			body = next
+		}
+	}
 	for i, tool := range gjson.GetBytes(body, "tools").Array() {
 		if tool.Get("type").String() != "function" || tool.Get("function").Exists() || tool.Get("name").String() == "" {
 			continue

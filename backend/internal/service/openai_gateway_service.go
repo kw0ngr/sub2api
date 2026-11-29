@@ -2026,12 +2026,23 @@ func (s *OpenAIGatewayService) shouldFailoverUpstreamError(statusCode int) bool 
 	switch statusCode {
 	case 401, 402, 403, 429, 529:
 		return true
+	case http.StatusBadGateway:
+		// HTTP 502 is not an account-health signal. Retrying it fans the same
+		// request across the pool and maps to "temporarily unavailable", which
+		// clients then back off for minutes.
+		return false
 	default:
 		return statusCode >= 500
 	}
 }
 
 func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponse(statusCode int, upstreamMsg string, upstreamBody []byte) bool {
+	if statusCode == http.StatusBadGateway {
+		return false
+	}
+	if OpenAIResponseBodyLooksCyberSafetyBlocked(upstreamBody) || OpenAIErrorLooksCyberSafetyBlocked(upstreamMsg) {
+		return false
+	}
 	if s.shouldFailoverUpstreamError(statusCode) {
 		return true
 	}
@@ -2046,6 +2057,9 @@ func (s *OpenAIGatewayService) shouldFailoverOpenAIUpstreamResponseForAccount(
 	requestedModel string,
 ) bool {
 	if isGrokContentPolicyRejection(account, statusCode, upstreamBody) {
+		return false
+	}
+	if OpenAIResponseBodyLooksCyberSafetyBlocked(upstreamBody) || OpenAIErrorLooksCyberSafetyBlocked(upstreamMsg) {
 		return false
 	}
 	// Google reports invalid API keys as 400; retry another account, not the same credentials.

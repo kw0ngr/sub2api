@@ -19,18 +19,25 @@ const (
 
 var errOpenAICyberPolicyRedacted = errors.New(OpenAICyberPolicyCode + ": " + OpenAICyberPolicyMessage)
 
+func openAIPayloadLooksCyberSafetyBlocked(status int, payload []byte) bool {
+	if OpenAIResponseBodyLooksCyberSafetyBlocked(payload) {
+		return true
+	}
+	if gjson.GetBytes(payload, "response.error.code").String() == OpenAICyberPolicyCode ||
+		gjson.GetBytes(payload, "error.code").String() == OpenAICyberPolicyCode {
+		return true
+	}
+	return (status >= 400 || gjson.GetBytes(payload, "type").String() == "error") &&
+		gjson.GetBytes(payload, "code").String() == OpenAICyberPolicyCode
+}
+
 // redactOpenAICyberPolicyResponse terminates an explicit provider denial before
 // the generic error handlers can retry it or mark the selected account unhealthy.
 func (s *OpenAIGatewayService) redactOpenAICyberPolicyResponse(c *gin.Context, account *Account, status int, payload []byte) error {
-	if account == nil || account.Platform != PlatformOpenAI || s.settingService == nil || c == nil || c.Request == nil {
+	if account == nil || account.Platform != PlatformOpenAI || c == nil || c.Request == nil {
 		return nil
 	}
-	if gjson.GetBytes(payload, "response.error.code").String() != OpenAICyberPolicyCode &&
-		gjson.GetBytes(payload, "error.code").String() != OpenAICyberPolicyCode &&
-		!((status >= 400 || gjson.GetBytes(payload, "type").String() == "error") && gjson.GetBytes(payload, "code").String() == OpenAICyberPolicyCode) {
-		return nil
-	}
-	if !gjson.ValidBytes(payload) || !s.settingService.IsOpenAICyberSafetyRedactEnabled(c.Request.Context()) {
+	if !openAIPayloadLooksCyberSafetyBlocked(status, payload) {
 		return nil
 	}
 

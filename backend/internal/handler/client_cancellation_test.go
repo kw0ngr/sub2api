@@ -114,11 +114,12 @@ func TestActiveClientUpstreamBodyReadFailureRemains502(t *testing.T) {
 	router := geminiRegressionRouter(t, func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 200,
 			Header: http.Header{"Content-Type": []string{"application/json"}},
-			Body: canceledReadBody{cancel: func() {}},
+			Body:   canceledReadBody{cancel: func() {}},
 		}, nil
 	})
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/responses", strings.NewReader(`{"model":"gemini-4-hydrogen","input":"hi","stream":false}`)))
 	require.Equal(t, 502, rec.Code)
-	require.Contains(t, rec.Body.String(), "Failed to read upstream response")
+	require.Contains(t, rec.Body.String(), `"type":"upstream_error"`)
+	require.Contains(t, rec.Body.String(), "Upstream request failed")
 }

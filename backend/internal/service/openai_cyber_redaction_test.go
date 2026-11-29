@@ -42,12 +42,12 @@ func TestOpenAICyberRedactionExactCodeAndScope(t *testing.T) {
 		name, platform, payload string
 		enabled, redact         bool
 	}{
-		{"disabled", PlatformOpenAI, cyberTestFailure, false, false},
+		{"disabled still terminates", PlatformOpenAI, cyberTestFailure, false, true},
 		{"Responses denial", PlatformOpenAI, cyberTestFailure, true, true},
 		{"Chat denial", PlatformOpenAI, `{"error":{"code":"cyber_policy","message":"private upstream refusal text"}}`, true, true},
 		{"top level error event", PlatformOpenAI, `{"type":"error","code":"cyber_policy","message":"private upstream refusal text"}`, true, true},
-		{"same wording", PlatformOpenAI, `{"error":{"code":"other","message":"This content was flagged for possible cybersecurity risk"}}`, true, false},
-		{"invalid JSON", PlatformOpenAI, cyberTestFailure + `tail`, true, false},
+		{"same wording", PlatformOpenAI, `{"error":{"code":"other","message":"This content was flagged for possible cybersecurity risk"}}`, true, true},
+		{"invalid JSON still matches wording", PlatformOpenAI, cyberTestFailure + `tail`, true, true},
 		{"different provider", PlatformGrok, cyberTestFailure, true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

@@ -26,7 +26,10 @@ import (
 	"go.uber.org/zap"
 )
 
-const openAICyberSafetyRetryMaxSwitches = 3
+// openAICyberSafetyRetryMaxSwitches is 0: cybersecurity 502s are request-local
+// policy denials, not account-health failures. Retrying them previously burned
+// minutes (gateway switches + client "temporarily unavailable" backoff).
+const openAICyberSafetyRetryMaxSwitches = 0
 
 // OpenAIGatewayHandler handles OpenAI API gateway requests
 type OpenAIGatewayHandler struct {
@@ -1859,7 +1862,9 @@ func (h *OpenAIGatewayHandler) mapUpstreamError(statusCode int) (int, string, st
 		return http.StatusTooManyRequests, "rate_limit_error", "Upstream rate limit exceeded, please retry later"
 	case 529:
 		return http.StatusServiceUnavailable, "upstream_error", "Upstream service overloaded, please retry later"
-	case 500, 502, 503, 504:
+	case 502:
+		return http.StatusBadGateway, "upstream_error", "Upstream request failed"
+	case 500, 503, 504:
 		return http.StatusBadGateway, "upstream_error", "Upstream service temporarily unavailable"
 	default:
 		return http.StatusBadGateway, "upstream_error", "Upstream request failed"
@@ -1973,14 +1978,15 @@ func openAIFailoverIsCyberSafetyRetry(failoverErr *service.UpstreamFailoverError
 	return failoverErr != nil && service.OpenAIResponseBodyLooksCyberSafetyBlocked(failoverErr.ResponseBody)
 }
 
-// openAIEffectiveFailoverMaxSwitches bounds request-specific cyber-policy
-// retries independently from the normal infrastructure failover budget. A
-// policy response is not evidence that dozens of accounts are unhealthy, so a
-// large production MaxAccountSwitches value must not fan one rejected request
-// out across the whole account pool.
+// openAIEffectiveFailoverMaxSwitches keeps HTTP 502 and cyber-policy denials
+// out of the account-switch retry queue. Other infrastructure failures still
+// use the configured failover budget.
 func openAIEffectiveFailoverMaxSwitches(configured int, failoverErr *service.UpstreamFailoverError) int {
-	if openAIFailoverIsCyberSafetyRetry(failoverErr) && configured > openAICyberSafetyRetryMaxSwitches {
-		return openAICyberSafetyRetryMaxSwitches
+	if failoverErr != nil && failoverErr.StatusCode == http.StatusBadGateway {
+		return 0
+	}
+	if openAIFailoverIsCyberSafetyRetry(failoverErr) {
+		return 0
 	}
 	return configured
 }

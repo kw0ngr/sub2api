@@ -37,3 +37,15 @@ func TestGeminiFlatChatToolsOnlyNormalizedForGoogle(t *testing.T) {
 		})
 	}
 }
+
+func TestNormalizeGeminiOpenAIChatRequestDropsDuplicateMaxTokens(t *testing.T) {
+	body := []byte(`{"model":"gemini-4-neon","max_tokens":128,"max_completion_tokens":256,"messages":[{"role":"user","content":"hi"}]}`)
+	out := normalizeGeminiOpenAIChatRequest(body)
+	require.False(t, gjson.GetBytes(out, "max_tokens").Exists())
+	require.Equal(t, int64(256), gjson.GetBytes(out, "max_completion_tokens").Int())
+
+	tokensOnly := []byte(`{"model":"gemini-4-neon","max_tokens":128,"messages":[{"role":"user","content":"hi"}]}`)
+	kept := normalizeGeminiOpenAIChatRequest(tokensOnly)
+	require.Equal(t, int64(128), gjson.GetBytes(kept, "max_tokens").Int())
+	require.False(t, gjson.GetBytes(kept, "max_completion_tokens").Exists())
+}

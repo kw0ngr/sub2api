@@ -2967,7 +2967,7 @@ func TestGrokBuildProbeAnthropicStreamingFailureDoesNotMutateAccountHealth(t *te
 	require.Empty(t, rec.Body.String())
 }
 
-func TestOpenAIStreamingCyberSafetyResponseRetriesWhenEnabled(t *testing.T) {
+func TestOpenAIStreamingCyberSafetyResponseTerminatesEvenWithLegacyRetryEnabled(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	gatewayForwardingCache.Store(&cachedGatewayForwardingSettings{
 		fingerprintUnification: true,
@@ -3004,13 +3004,11 @@ func TestOpenAIStreamingCyberSafetyResponseRetriesWhenEnabled(t *testing.T) {
 	usage, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gpt-5.5", "gpt-5.5")
 
 	require.NotNil(t, usage)
-	require.Error(t, err)
+	require.ErrorIs(t, err, errOpenAICyberPolicyRedacted)
 	var failoverErr *UpstreamFailoverError
-	require.ErrorAs(t, err, &failoverErr)
-	require.Equal(t, http.StatusConflict, failoverErr.StatusCode)
-	require.True(t, OpenAIResponseBodyLooksCyberSafetyBlocked(failoverErr.ResponseBody))
-	require.NotContains(t, rec.Body.String(), "response.failed")
-	require.Empty(t, rec.Body.String())
+	require.NotErrorAs(t, err, &failoverErr)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	require.Equal(t, OpenAICyberPolicyCode, gjson.Get(rec.Body.String(), "error.code").String())
 }
 
 func TestOpenAIStreamFailedEventHTTPStatus_ModelNotFoundIsSemantic404(t *testing.T) {
