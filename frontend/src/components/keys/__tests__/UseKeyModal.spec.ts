@@ -92,6 +92,11 @@ describe('UseKeyModal', () => {
     expect(Object.keys(models).filter((model) => model === 'gpt-6-astra')).toHaveLength(1)
     expect(models['gpt-6-astra'].name).toBe('GPT-6 Astra')
     expect(models['gpt-6-astra'].variants).toHaveProperty('max')
+    for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']) {
+      expect(models[model].variants).toHaveProperty('max')
+      expect(models[model].variants).not.toHaveProperty('none')
+      expect(models[model].limit).toEqual({ context: 1050000, output: 128000 })
+    }
     expect(models['gpt-6.1-sol'].variants).toHaveProperty('max')
     expect(models['gpt-6.1-sol'].variants).not.toHaveProperty('none')
     expect(models['gpt-6.1-terra'].name).toBe('GPT-6.1 Terra')

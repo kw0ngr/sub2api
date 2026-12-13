@@ -19,6 +19,7 @@ type Model struct {
 
 // DefaultModels OpenAI models list
 var DefaultModels = []Model{
+	{ID: "gpt-6.3-astra", Object: "model", Created: 1796947200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.3 Astra"},
 	{ID: "gpt-6.2-sol", Object: "model", Created: 1794931200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.2 Sol"},
 	{ID: "gpt-6.2-astra", Object: "model", Created: 1794931200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6.2 Astra"},
 	{ID: "gpt-6-astra", Object: "model", Created: 1783555200, OwnedBy: "openai", Type: "model", DisplayName: "GPT-6 Astra"},
@@ -112,7 +113,49 @@ func IsGPT61TerraModelSpelling(model string) bool {
 }
 
 func RequiresResponsesForToolCalls(model string) bool {
-	return IsGPT62ModelSpelling(model) || IsGPT61SolModelSpelling(model) || IsGPT61TerraModelSpelling(model)
+	return IsGPT63ModelSpelling(model) || IsGPT62ModelSpelling(model) || IsGPT61SolModelSpelling(model) || IsGPT61TerraModelSpelling(model)
+}
+
+func isGPT6DateSuffix(suffix string) bool {
+	if len(suffix) != 10 || suffix[4] != '-' || suffix[7] != '-' {
+		return false
+	}
+	for i := 0; i < len(suffix); i++ {
+		if i == 4 || i == 7 {
+			continue
+		}
+		if suffix[i] < '0' || suffix[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// GPT63ModelID returns the canonical published model ID for GPT-6.3 Astra
+// including dated snapshots and local effort/compact spellings.
+func GPT63ModelID(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if idx := strings.LastIndexByte(model, '/'); idx >= 0 {
+		model = model[idx+1:]
+	}
+	model = strings.ReplaceAll(model, "_", "-")
+	if model == "gpt-6.3-astra" {
+		return "gpt-6.3-astra"
+	}
+	if suffix, ok := strings.CutPrefix(model, "gpt-6.3-astra-"); ok {
+		switch suffix {
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "openai-compact":
+			return "gpt-6.3-astra"
+		}
+		if isGPT6DateSuffix(suffix) {
+			return "gpt-6.3-astra"
+		}
+	}
+	return ""
+}
+
+func IsGPT63ModelSpelling(model string) bool {
+	return GPT63ModelID(model) != ""
 }
 
 func IsGPT62ModelSpelling(model string) bool {
@@ -155,6 +198,12 @@ func IsChatLatestModelSpelling(model string) bool {
 }
 
 func ValidateModelReasoningEffort(model, effort string) error {
+	if base := GPT63ModelID(model); base != "" {
+		switch strings.ToLower(strings.TrimSpace(effort)) {
+		case "none", "minimal":
+			return fmt.Errorf("%s does not support reasoning effort %q; use low, medium, high, xhigh or max", base, effort)
+		}
+	}
 	if IsGPT62ModelSpelling(model) {
 		switch strings.ToLower(strings.TrimSpace(effort)) {
 		case "none", "minimal":

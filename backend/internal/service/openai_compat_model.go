@@ -8,7 +8,24 @@ import (
 	"github.com/tidwall/gjson"
 )
 
+func isOpenAIGPT6EffortSuffix(suffix string) bool {
+	switch suffix {
+	case "none", "minimal", "low", "medium", "high", "xhigh", "max":
+		return true
+	default:
+		return false
+	}
+}
+
 func NormalizeOpenAICompatRequestedModel(model string) string {
+	if base := openai.GPT63ModelID(model); base != "" {
+		canonical := strings.ToLower(lastOpenAIModelSegment(model))
+		canonical = strings.ReplaceAll(canonical, "_", "-")
+		if suffix, ok := strings.CutPrefix(canonical, base+"-"); ok && !isOpenAIGPT6EffortSuffix(suffix) && suffix != "openai-compact" {
+			return canonical
+		}
+		return base
+	}
 	if openai.IsGPT62ModelSpelling(model) {
 		return normalizeKnownOpenAICodexModel(model)
 	}
@@ -38,7 +55,7 @@ func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
 		canonical := strings.ToLower(lastOpenAIModelSegment(req.Model))
 		canonical = strings.ReplaceAll(canonical, "_", "-")
 		baseModel := NormalizeOpenAICompatRequestedModel(req.Model)
-		if effort, ok := strings.CutPrefix(canonical, baseModel+"-"); ok && effort != "openai-compact" {
+		if effort, ok := strings.CutPrefix(canonical, baseModel+"-"); ok && isOpenAIGPT6EffortSuffix(effort) {
 			req.Model = baseModel
 			if req.OutputConfig == nil {
 				req.OutputConfig = &apicompat.AnthropicOutputConfig{}
@@ -78,7 +95,7 @@ func applyOpenAICompatModelNormalization(req *apicompat.AnthropicRequest) {
 // validateOpenAIModelReasoningCompatRequest runs before any compatibility conversion can
 // silently replace or discard an explicit no-reasoning request.
 func validateOpenAIModelReasoningCompatRequest(body []byte, upstreamModel string) error {
-	if !openai.IsGPT62ModelSpelling(upstreamModel) && !openai.IsGPT61SolModelSpelling(upstreamModel) && !openai.IsChatLatestModelSpelling(upstreamModel) {
+	if !openai.IsGPT63ModelSpelling(upstreamModel) && !openai.IsGPT62ModelSpelling(upstreamModel) && !openai.IsGPT61SolModelSpelling(upstreamModel) && !openai.IsChatLatestModelSpelling(upstreamModel) {
 		return nil
 	}
 	for _, path := range []string{"reasoning.effort", "reasoning_effort", "output_config.effort"} {

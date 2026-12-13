@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math/rand"
 	"net/http"
+	"runtime/debug"
 	"sort"
 	"strconv"
 	"strings"
@@ -35,6 +36,11 @@ import (
 	"github.com/tidwall/sjson"
 	"go.uber.org/zap"
 )
+
+// errOpenAISSEPanic is delivered through the existing scan-error path when the
+// async SSE reader goroutine panics. It is a plain error: it must not book an
+// upstream account failure or fail over to another account.
+var errOpenAISSEPanic = errors.New("openai SSE reader panicked")
 
 const (
 	// ChatGPT internal API for OAuth accounts
@@ -3812,20 +3818,101 @@ func openAIResponseOutputItems(data []byte) []gjson.Result {
 	return nil
 }
 
+// openAIResponsesCompletedHasError reports whether the terminal event carries a
+// real error. The documented completed event can include "error": null; a JSON
+// null (or an empty object/string) is not an error and must not hide an empty
+// turn from the caller.
+func openAIResponsesCompletedHasError(data []byte) bool {
+	for _, path := range []string{"error", "response.error"} {
+		errValue := gjson.GetBytes(data, path)
+		if !errValue.Exists() {
+			continue
+		}
+		switch errValue.Type {
+		case gjson.Null:
+			continue
+		case gjson.JSON:
+			if errValue.IsObject() && len(errValue.Map()) == 0 {
+				continue
+			}
+			return true
+		case gjson.String:
+			if strings.TrimSpace(errValue.String()) == "" {
+				continue
+			}
+			return true
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// openAIResponsesOutputHasVisibleProduct reports whether the terminal output
+// contains an item the downstream client can consume. Reasoning items never
+// count, even with encrypted content or a non-empty summary: only a message
+// body, a tool call, an image and similar products make a response complete.
+// Unknown item types count as visible so payloads this gateway does not model
+// are never failed over as empty.
+func openAIResponsesOutputHasVisibleProduct(items []gjson.Result) bool {
+	for _, item := range items {
+		if !item.IsObject() {
+			return true
+		}
+		switch strings.TrimSpace(item.Get("type").String()) {
+		case "reasoning":
+			continue
+		case "message":
+			if openAIResponsesMessageItemHasVisibleText(item) {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+func openAIResponsesMessageItemHasVisibleText(item gjson.Result) bool {
+	if text := item.Get("text"); text.Exists() && strings.TrimSpace(text.String()) != "" {
+		return true
+	}
+	content := item.Get("content")
+	if !content.Exists() || content.Type == gjson.Null {
+		return false
+	}
+	if content.Type == gjson.String {
+		return strings.TrimSpace(content.String()) != ""
+	}
+	for _, part := range content.Array() {
+		switch strings.TrimSpace(part.Get("type").String()) {
+		case "output_text", "text":
+			if strings.TrimSpace(part.Get("text").String()) != "" {
+				return true
+			}
+		case "refusal":
+			if strings.TrimSpace(part.Get("refusal").String()) != "" {
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
+}
+
 func openAIResponsesCompletedEventIsEmpty(data []byte, usageSeen bool) bool {
 	if len(data) == 0 || !gjson.ValidBytes(data) {
 		return false
 	}
+	if openAIResponsesCompletedHasError(data) {
+		return false
+	}
+	if items := openAIResponseOutputItems(data); len(items) > 0 {
+		return !openAIResponsesOutputHasVisibleProduct(items)
+	}
 	if usageSeen || openAIResponseUsageIsPresent(data) {
 		return false
-	}
-	if gjson.GetBytes(data, "error").Exists() || gjson.GetBytes(data, "response.error").Exists() {
-		return false
-	}
-	for _, item := range openAIResponseOutputItems(data) {
-		if openAIStreamItemHasVisibleOutput(item) {
-			return false
-		}
 	}
 	return true
 }
@@ -4345,7 +4432,18 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	// Some upstreams (e.g. other sub2api instances) may return SSE even when
 	// stream=false was requested. Without this conversion the client would
 	// receive raw SSE text or a terminal event with empty output.
+	bodyLooksLikeSSE := bodyHasSSEFraming(body)
 	if isEventStreamResponse(resp.Header) {
+		// A complete JSON document can arrive with text/event-stream; keep the
+		// JSON path when the body carries usage so the request is not recorded
+		// with zero usage through the SSE bridge.
+		if bodyLooksLikeSSE {
+			return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+		}
+		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK {
+			return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+		}
+	} else if account != nil && account.Type == AccountTypeOAuth && bodyLooksLikeSSE {
 		return s.handlePassthroughSSEToJSON(resp, c, account, body, originalModel, mappedModel)
 	}
 
@@ -4371,6 +4469,10 @@ func (s *OpenAIGatewayService) handleNonStreamingResponsePassthrough(
 	contentType := resp.Header.Get("Content-Type")
 	if contentType == "" {
 		contentType = "application/json"
+	}
+	if isEventStreamResponse(resp.Header) {
+		contentType = "application/json"
+		c.Writer.Header().Set("Content-Type", contentType)
 	}
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
 		c.Data(resp.StatusCode, contentType, body)
@@ -5081,6 +5183,9 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 		if sawFailedEvent {
 			return resultWithUsage(), fmt.Errorf("upstream response failed: %s", failedMessage), true
 		}
+		if errors.Is(scanErr, errOpenAISSEPanic) {
+			return resultWithUsage(), errOpenAISSEPanic, true
+		}
 		// 客户端断开/取消请求时，上游读取往往会返回 context canceled。
 		// /v1/responses 的 SSE 事件必须符合 OpenAI 协议；这里不注入自定义 error event，避免下游 SDK 解析失败。
 		if errors.Is(scanErr, context.Canceled) || errors.Is(scanErr, context.DeadlineExceeded) {
@@ -5293,6 +5398,15 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 	go func(scanBuf *sseScannerBuf64K) {
 		defer putSSEScannerBuf64K(scanBuf)
 		defer close(events)
+		// Must run before close(events): LIFO; a send on a closed channel would panic.
+		defer func() {
+			recovered := recover()
+			if recovered == nil {
+				return
+			}
+			logger.LegacyPrintf("service.openai_gateway", "OpenAI SSE reader panic: account=%d model=%s error=%v\n%s", account.ID, originalModel, recovered, debug.Stack())
+			_ = sendEvent(scanEvent{err: errOpenAISSEPanic})
+		}()
 		for scanner.Scan() {
 			atomic.StoreInt64(&lastReadAt, time.Now().UnixNano())
 			if !sendEvent(scanEvent{line: scanner.Text()}) {
@@ -5568,13 +5682,22 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		return nil, err
 	}
 
+	bodyLooksLikeSSE := bodyHasSSEFraming(body)
+
 	// Detect SSE responses for ALL account types via Content-Type header.
 	// Some OpenAI-compatible upstreams (including other sub2api instances)
 	// may return SSE even when stream=false was requested.
 	if isEventStreamResponse(resp.Header) {
-		return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+		// The header can also be wrong the other way: a complete JSON document
+		// may arrive with text/event-stream. Prefer the body when it carries
+		// usage; otherwise the SSE bridge records the request with zero usage.
+		if bodyLooksLikeSSE {
+			return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+		}
+		if _, usageOK := extractOpenAIUsageFromJSONBytes(body); !usageOK {
+			return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+		}
 	}
-	bodyLooksLikeSSE := bodyHasSSEFraming(body)
 
 	// For OAuth accounts, also fall back to a body-content heuristic because
 	// the upstream may omit the Content-Type header while still sending SSE.
@@ -5615,6 +5738,10 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 		if upstreamType := resp.Header.Get("Content-Type"); upstreamType != "" {
 			contentType = upstreamType
 		}
+	}
+	if isEventStreamResponse(resp.Header) {
+		contentType = "application/json"
+		c.Writer.Header().Set("Content-Type", contentType)
 	}
 
 	if !writeOpenAICompactSSEBridge(c, resp.StatusCode, body) {
@@ -7977,6 +8104,7 @@ func normalizeOpenAIReasoningEffortForModel(raw string, model string) string {
 // openAIModelsSupportingMaxReasoning is the allowlist of *actual* upstream
 // model IDs that accept reasoning.effort="max". There is no bare "gpt-5.6".
 var openAIModelsSupportingMaxReasoning = map[string]struct{}{
+	"gpt-6.3-astra": {},
 	"gpt-6.2-sol":   {},
 	"gpt-6.2-astra": {},
 	"gpt-6.1-terra": {},

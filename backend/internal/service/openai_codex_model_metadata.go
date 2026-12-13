@@ -153,11 +153,11 @@ func buildLocalCodexModelFromSpec(spec localCodexModelSpec, priority int) localC
 		model.DefaultReasoningLevel = "medium"
 		model.SupportedReasoningLevels = localCodexReasoningLevels("low", "medium", "high")
 	}
-	if baseModel == "gpt-6-astra" || baseModel == "gpt-6.1-sol" || openaiapi.IsGPT62ModelSpelling(baseModel) {
+	if baseModel == "gpt-6-astra" || baseModel == "gpt-6.1-sol" || openaiapi.IsGPT62ModelSpelling(baseModel) || openaiapi.IsGPT63ModelSpelling(baseModel) {
 		model.SupportsSearchTool = true
 		model.ApplyPatchToolType = "freeform"
 		model.CompHash = "3000"
-		if baseModel == "gpt-6.1-sol" || openaiapi.IsGPT62ModelSpelling(baseModel) {
+		if baseModel == "gpt-6.1-sol" || openaiapi.IsGPT62ModelSpelling(baseModel) || openaiapi.IsGPT63ModelSpelling(baseModel) {
 			model.WebSearchToolType = "text_and_image"
 			model.SupportsImageDetailOriginal = true
 		}

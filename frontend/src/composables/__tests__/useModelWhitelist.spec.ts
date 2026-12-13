@@ -7,10 +7,10 @@ vi.mock('@/api/admin/accounts', () => ({
 import { buildModelMappingObject, getModelsByPlatform, getPresetMappingsByPlatform } from '../useModelWhitelist'
 
 describe('useModelWhitelist', () => {
-  it('GPT-6.2 两个模型均有独立目录和原名映射', () => {
+  it('GPT-6.2 与 GPT-6.3 模型均有独立目录和原名映射', () => {
     const models = getModelsByPlatform('openai')
     const presets = getPresetMappingsByPlatform('openai')
-    for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+    for (const model of ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra']) {
       expect(models.filter(id => id === model)).toHaveLength(1)
       expect(presets).toContainEqual(expect.objectContaining({ from: model, to: model }))
     }

@@ -64,3 +64,26 @@ func TestChatLatestFixedReasoningDoesNotChangeSolMax(t *testing.T) {
 	require.NoError(t, ValidateModelReasoningEffort("gpt-5.6-sol", "max"))
 	require.ErrorContains(t, ValidateModelReasoningEffort("gpt-6.1-sol", "none"), "does not support")
 }
+
+func TestGPT63AstraIdentityAndReasoning(t *testing.T) {
+	counts := 0
+	for _, model := range DefaultModels {
+		if model.ID == "gpt-6.3-astra" {
+			counts++
+		}
+	}
+	require.Equal(t, 1, counts)
+	for _, model := range []string{"gpt-6.3-astra", "openai/gpt-6.3-astra-max", "GPT_6.3_ASTRA", "gpt-6.3-astra-2026-12-10", "gpt-6.3-astra-openai-compact"} {
+		require.Equal(t, "gpt-6.3-astra", GPT63ModelID(model), model)
+		require.True(t, RequiresResponsesForToolCalls(model), model)
+	}
+	for _, model := range []string{"gpt-6.3", "gpt-6.3-sol", "gpt-6.3-aster", "gpt-6.3-astra-preview"} {
+		require.Empty(t, GPT63ModelID(model), model)
+	}
+	for _, effort := range []string{"", "low", "medium", "high", "xhigh", "max"} {
+		require.NoError(t, ValidateModelReasoningEffort("gpt-6.3-astra", effort))
+	}
+	for _, effort := range []string{"none", "minimal"} {
+		require.ErrorContains(t, ValidateModelReasoningEffort("gpt-6.3-astra", effort), "does not support")
+	}
+}
