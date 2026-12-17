@@ -137,6 +137,7 @@ const qwenModels = [
 
 // DeepSeek
 const deepseekModels = [
+  'deepseek-v4.1-flash-1214',
   'deepseek-v4.1-flash',
   'deepseek-flash',
   'deepseek-chat', 'deepseek-coder', 'deepseek-reasoner',
@@ -299,6 +300,7 @@ export const allModels = allModelsList.map(m => ({ value: m, label: m }))
 // =====================
 
 const deepseekPresetMappings = [
+  { label: 'DeepSeek V4.1 Flash (1214)', from: 'deepseek-v4.1-flash-1214', to: 'deepseek-flash', color: 'bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/30 dark:text-blue-400' },
   { label: 'DeepSeek V4.1 Flash', from: 'deepseek-v4.1-flash', to: 'deepseek-flash', color: 'bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/30 dark:text-blue-400' },
   { label: 'DeepSeek V4 Pro', from: 'deepseek-v4-pro', to: 'deepseek-v4-pro', color: 'bg-violet-100 text-violet-700 hover:bg-violet-200 dark:bg-violet-900/30 dark:text-violet-400' },
   { label: 'V4 Flash → V4.1', from: 'deepseek-v4-flash', to: 'deepseek-flash', color: 'bg-blue-100 text-blue-700 hover:bg-blue-200 dark:bg-blue-900/30 dark:text-blue-400' }

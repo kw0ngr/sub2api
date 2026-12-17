@@ -577,6 +577,31 @@ func TestGetAvailableModels_AnthropicPlatformIncludesMappedDeepSeekModels(t *tes
 	require.Equal(t, []string{"claude-3-5-sonnet", "deepseek-v4-flash"}, models)
 }
 
+func TestGetAvailableModels_DeepSeekFlash1214OnlyWhenRoutable(t *testing.T) {
+	official := Account{Platform: PlatformDeepSeek, Credentials: map[string]any{
+		"model_mapping": map[string]any{"deepseek-flash": "deepseek-flash", "deepseek-v4-pro": "deepseek-v4-pro"},
+	}}
+	custom := official
+	custom.Credentials = map[string]any{
+		"base_url": "https://custom.example/v1", "model_mapping": official.Credentials["model_mapping"],
+	}
+	proOnly := official
+	proOnly.Credentials = map[string]any{"model_mapping": map[string]any{"deepseek-v4-pro": "deepseek-v4-pro"}}
+	for _, tc := range []struct {
+		account Account
+		want    []string
+	}{
+		{official, []string{"deepseek-flash", "deepseek-v4-pro", DeepSeekFlash1214Alias}},
+		{custom, []string{"deepseek-flash", "deepseek-v4-pro"}},
+		{proOnly, []string{"deepseek-v4-pro"}},
+	} {
+		const groupID int64 = 20
+		id := groupID
+		svc := &GatewayService{accountRepo: &modelsListAccountRepoStub{byGroup: map[int64][]Account{id: {tc.account}}}}
+		require.Equal(t, tc.want, svc.GetAvailableModels(context.Background(), &id, PlatformDeepSeek))
+	}
+}
+
 func TestGetAvailableModels_OpenAIOAuthEmptyMappingIncludesDefaultCodexModels(t *testing.T) {
 	groupID := int64(21)
 	repo := &modelsListAccountRepoStub{

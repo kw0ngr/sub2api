@@ -10314,6 +10314,13 @@ func (s *GatewayService) GetAvailableModels(ctx context.Context, groupID *int64,
 
 	for _, acc := range accounts {
 		mapping := acc.GetModelMapping()
+		if acc.OffersOfficialDeepSeekFlash1214() {
+			hasAnyMapping = true
+			modelSet[DeepSeekFlash1214Alias] = struct{}{}
+			if len(mapping) == 0 {
+				modelSet["deepseek-flash"] = struct{}{}
+			}
+		}
 		if len(mapping) > 0 {
 			hasAnyMapping = true
 			for model := range mapping {

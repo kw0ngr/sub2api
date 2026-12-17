@@ -323,6 +323,7 @@ func (s *BillingService) initFallbackPricing() {
 	}
 	s.fallbackPrices["deepseek-v4-flash"] = s.fallbackPrices["deepseek-flash"]
 	s.fallbackPrices["deepseek-v4.1-flash"] = s.fallbackPrices["deepseek-flash"]
+	s.fallbackPrices[DeepSeekFlash1214Alias] = s.fallbackPrices["deepseek-flash"]
 	s.fallbackPrices["deepseek-v4-flash-vision-exp"] = s.fallbackPrices["deepseek-flash"]
 	s.fallbackPrices["gemini-nano-banana-2.1"] = &ModelPricing{
 		InputPricePerToken: 1.5e-6, OutputPricePerToken: 7.5e-6, ImageOutputPricePerToken: 30e-6,
@@ -435,7 +436,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	}
 	if strings.Contains(modelLower, "deepseek-v4.1-flash") ||
 		strings.Contains(modelLower, "deepseek-v4-flash") ||
-		lastSegment(modelLower) == "deepseek-flash" ||
+		deepSeekFlashAlias.MatchString(lastSegment(modelLower)) ||
 		strings.Contains(modelLower, "deepseek-chat") ||
 		strings.Contains(modelLower, "deepseek-reasoner") {
 		return s.fallbackPrices["deepseek-v4-flash"]

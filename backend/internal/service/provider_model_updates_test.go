@@ -16,13 +16,21 @@ func TestCurrentProviderPricingOverridesStaleRemoteAndKeepsFlashAliases(t *testi
 		"deepseek-v4-pro":  {InputCostPerToken: 99},
 		"gemini-3.8-flash": {InputCostPerToken: 99},
 	}}
-	for _, model := range []string{"deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp", "deepseek/deepseek-flash"} {
+	for _, model := range []string{
+		DeepSeekFlash1214Alias, "deepseek-flash", "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp",
+		"deepseek/deepseek-flash", "deepseek-flash-1214", "ds-4.1-flash-1017", "deepseek-v4.1-flash-1217",
+	} {
 		price := svc.GetModelPricing(model)
 		require.NotNil(t, price, model)
 		require.InDelta(t, .3e-6, price.InputCostPerToken, 1e-12)
 		require.InDelta(t, .006e-6, price.CacheReadInputTokenCost, 1e-12)
 		require.InDelta(t, 1.2e-6, price.OutputCostPerToken, 1e-12)
 		require.NotNil(t, svc.GetIdentifiedModelPricing(model))
+		fallback, err := NewBillingService(nil, nil).GetModelPricing(model)
+		require.NoError(t, err)
+		require.Equal(t, price.InputCostPerToken, fallback.InputPricePerToken)
+		require.Equal(t, price.CacheReadInputTokenCost, fallback.CacheReadPricePerToken)
+		require.Equal(t, price.OutputCostPerToken, fallback.OutputPricePerToken)
 	}
 	pro := svc.GetModelPricing("deepseek-v4-pro")
 	require.InDelta(t, 1.32e-6, pro.InputCostPerToken, 1e-12)

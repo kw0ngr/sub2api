@@ -114,12 +114,16 @@ describe('useModelWhitelist', () => {
   it('deepseek 模型列表包含 v4 pro/flash', () => {
     const models = getModelsByPlatform('deepseek')
 
-    expect(models[0]).toBe('deepseek-v4.1-flash')
+    expect(models[0]).toBe('deepseek-v4.1-flash-1214')
+    expect(models).toContain('deepseek-v4.1-flash')
     expect(models).toContain('deepseek-flash')
     expect(models).toContain('deepseek-v4-pro')
     expect(models).toContain('deepseek-v4-flash')
     expect(getPresetMappingsByPlatform('deepseek')).toContainEqual(
       expect.objectContaining({ from: 'deepseek-v4.1-flash', to: 'deepseek-flash' })
+    )
+    expect(getPresetMappingsByPlatform('deepseek')).toContainEqual(
+      expect.objectContaining({ from: 'deepseek-v4.1-flash-1214', to: 'deepseek-flash' })
     )
     expect(getPresetMappingsByPlatform('deepseek')).not.toContainEqual(
       expect.objectContaining({ from: 'claude-fable-5' })

@@ -2306,7 +2306,8 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 
 	// For API Key accounts: return models based on model_mapping
 	mapping := account.GetModelMapping()
-	if len(mapping) == 0 {
+	flash1214 := account.OffersOfficialDeepSeekFlash1214()
+	if len(mapping) == 0 && !flash1214 {
 		// No mapping configured, return default models
 		response.Success(c, claude.DefaultModels)
 		return
@@ -2335,6 +2336,14 @@ func (h *AccountHandler) GetAvailableModels(c *gin.Context) {
 		}
 	}
 
+	if flash1214 {
+		if len(mapping) == 0 {
+			models = append(models, claude.Model{ID: "deepseek-flash", Type: "model", DisplayName: "deepseek-flash"})
+		}
+		if _, alreadyListed := mapping[service.DeepSeekFlash1214Alias]; !alreadyListed {
+			models = append(models, claude.Model{ID: service.DeepSeekFlash1214Alias, Type: "model", DisplayName: "DeepSeek V4.1 Flash (1214)"})
+		}
+	}
 	response.Success(c, models)
 }
 

@@ -752,7 +752,8 @@ func currentProviderPricing(model string) *LiteLLMModelPricing {
 		return geminiArgonPricing(time.Now())
 	case "gemini-3.6-flash", "gemini-3.8-flash":
 		return geminiFlashPricing(time.Now())
-	case "deepseek-v4.1-flash", "deepseek-v4-flash", "deepseek-v4-flash-vision-exp":
+	}
+	if deepSeekFlashAlias.MatchString(model) {
 		model = "deepseek-flash"
 	}
 	return currentProviderStaticPricing[model]

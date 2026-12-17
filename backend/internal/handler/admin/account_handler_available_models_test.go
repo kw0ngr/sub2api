@@ -33,6 +33,25 @@ func setupAvailableModelsRouter(adminSvc service.AdminService) *gin.Engine {
 	return router
 }
 
+func TestAccountHandlerGetAvailableModels_OfficialDeepSeekFlash1214(t *testing.T) {
+	admin := &availableModelsAdminService{stubAdminService: newStubAdminService(), account: service.Account{
+		ID:          42,
+		Platform:    service.PlatformDeepSeek,
+		Type:        service.AccountTypeAPIKey,
+		Credentials: map[string]any{"model_mapping": map[string]any{"deepseek-flash": "deepseek-flash"}},
+	}}
+	rec := httptest.NewRecorder()
+	setupAvailableModelsRouter(admin).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/admin/accounts/42/models", nil))
+	require.Equal(t, http.StatusOK, rec.Code)
+	var resp struct{ Data []struct{ ID string } }
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	ids := make([]string, 0, len(resp.Data))
+	for _, model := range resp.Data {
+		ids = append(ids, model.ID)
+	}
+	require.ElementsMatch(t, []string{"deepseek-flash", service.DeepSeekFlash1214Alias}, ids)
+}
+
 func TestAccountHandlerGetAvailableModels_OpenAIOAuthUsesExplicitModelMapping(t *testing.T) {
 	svc := &availableModelsAdminService{
 		stubAdminService: newStubAdminService(),
