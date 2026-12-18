@@ -189,8 +189,8 @@ func TestCorrectToolCallsInSSEData(t *testing.T) {
 				if !ok {
 					t.Fatal("Invalid second function format")
 				}
-				if func2["name"] != "read" {
-					t.Errorf("Expected second tool name 'read', got '%v'", func2["name"])
+				if func2["name"] != "read_file" {
+					t.Errorf("Expected second tool name 'read_file', got '%v'", func2["name"])
 				}
 			},
 		},
@@ -257,9 +257,9 @@ func TestCorrectToolName(t *testing.T) {
 		{"searchFiles", "grep", true},
 		{"list_files", "glob", true},
 		{"listFiles", "glob", true},
-		{"read_file", "read", true},
+		{"read_file", "read_file", false},
 		{"readFile", "read", true},
-		{"write_file", "write", true},
+		{"write_file", "write_file", false},
 		{"writeFile", "write", true},
 		{"execute_bash", "bash", true},
 		{"executeBash", "bash", true},
@@ -282,6 +282,20 @@ func TestCorrectToolName(t *testing.T) {
 				t.Errorf("Expected '%s', got '%s'", tt.expected, result)
 			}
 		})
+	}
+}
+
+func TestCorrectToolCallsPreservesFileTools(t *testing.T) {
+	c := NewCodexToolCorrector()
+	for _, payload := range []string{
+		`{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"read_file","arguments":"{\"path\":"}}]}}]}`,
+		`{"choices":[{"message":{"tool_calls":[{"function":{"name":"write_file","arguments":"{\"file_path\":\"a\"}"}}]}}]}`,
+		`{"function_call":{"name":"read_file","arguments":"{}"}}`,
+		`{"delta":{"function_call":{"name":"write_file"}}}`,
+	} {
+		if got, changed := c.CorrectToolCallsInSSEData(payload); changed || got != payload {
+			t.Errorf("unexpected file tool rewrite: %s", got)
+		}
 	}
 }
 

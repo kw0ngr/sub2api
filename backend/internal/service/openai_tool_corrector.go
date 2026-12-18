@@ -24,9 +24,8 @@ var codexToolNameMapping = map[string]string{
 	"searchFiles":  "grep",
 	"list_files":   "glob",
 	"listFiles":    "glob",
-	"read_file":    "read",
+	// read_file 和 write_file 是客户端可直接声明的工具，不改写为 OpenCode 别名。
 	"readFile":     "read",
-	"write_file":   "write",
 	"writeFile":    "write",
 	"execute_bash": "bash",
 	"executeBash":  "bash",

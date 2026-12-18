@@ -5012,6 +5012,9 @@ type openaiStreamingResult struct {
 }
 
 func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string) (*openaiStreamingResult, error) {
+	if err := s.checkGeminiChatStream(account, mappedModel, resp); err != nil {
+		return nil, err
+	}
 	geminiSignatures := s.newGeminiSignatureCollector(c, account)
 	observer := ensureUpstreamResponseModelObservation(c)
 	if s.responseHeaderFilter != nil {
@@ -5705,6 +5708,11 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	// false positives when ordinary response text contains SSE-looking text.
 	if account.Type == AccountTypeOAuth && bodyLooksLikeSSE {
 		return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
+	}
+	if account.Platform == PlatformGemini {
+		if err := checkGeminiOutput(mappedModel, body); err != nil {
+			return nil, err
+		}
 	}
 	body = normalizeGeminiOpenAIFinishReasons(account, body, nil)
 	ensureUpstreamResponseModelObservation(c).ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))

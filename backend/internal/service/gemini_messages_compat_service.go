@@ -1031,6 +1031,11 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		return nil, s.writeGeminiMappedError(c, account, resp.StatusCode, upstreamReqID, respBody)
 	}
 
+	if useUpstreamStream {
+		if err := checkGeminiStreamOutput(mappedModel, resp, s.cfg); err != nil {
+			return nil, err
+		}
+	}
 	requestID := resp.Header.Get(requestIDHeader)
 	if requestID == "" {
 		requestID = resp.Header.Get("x-goog-request-id")
@@ -1062,7 +1067,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 				usage = usageObj
 			}
 		} else {
-			usage, err = s.handleNonStreamingResponse(c, resp, originalModel)
+			usage, err = s.handleNonStreamingResponse(c, resp, originalModel, mappedModel)
 			if err != nil {
 				return nil, err
 			}
@@ -1573,6 +1578,11 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		return nil, fmt.Errorf("gemini upstream error: %d message=%s", resp.StatusCode, upstreamMsg)
 	}
 
+	if useUpstreamStream {
+		if err := checkGeminiStreamOutput(mappedModel, resp, s.cfg); err != nil {
+			return nil, err
+		}
+	}
 	var usage *ClaudeUsage
 	var firstTokenMs *int
 
@@ -1593,7 +1603,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 			c.Data(http.StatusOK, "application/json", b)
 			usage = usageObj
 		} else {
-			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth)
+			usageResp, err := s.handleNativeNonStreamingResponse(c, resp, isOAuth, mappedModel)
 			if err != nil {
 				return nil, err
 			}
@@ -1942,7 +1952,7 @@ type geminiStreamResult struct {
 	firstTokenMs *int
 }
 
-func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel string) (*ClaudeUsage, error) {
+func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context, resp *http.Response, originalModel, mappedModel string) (*ClaudeUsage, error) {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream response")
@@ -1958,6 +1968,9 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to parse upstream response")
 	}
 
+	if err := checkGeminiOutput(mappedModel, unwrappedBody); err != nil {
+		return nil, err
+	}
 	claudeResp, usage := convertGeminiToClaudeMessage(geminiResp, originalModel, unwrappedBody)
 	c.JSON(http.StatusOK, claudeResp)
 
@@ -2047,7 +2060,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 		parts := extractGeminiParts(geminiResp)
 		for _, part := range parts {
-			if text, ok := part["text"].(string); ok && text != "" {
+			if text, ok := part["text"].(string); ok && text != "" && part["thought"] != true {
 				if openToolIndex >= 0 {
 					writeSSE(c.Writer, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
@@ -2313,7 +2326,7 @@ func collectGeminiSSE(body io.Reader, isOAuth bool) (map[string]any, *ClaudeUsag
 							lastWithParts = parsed
 							// Collect text from each part for aggregation
 							for _, part := range parts {
-								if text, ok := part["text"].(string); ok && text != "" {
+								if text, ok := part["text"].(string); ok && text != "" && part["thought"] != true {
 									collectedTextParts = append(collectedTextParts, text)
 								}
 							}
@@ -2397,7 +2410,7 @@ func mergeCollectedTextParts(response map[string]any, textParts []string) map[st
 			newParts = append(newParts, p)
 			continue
 		}
-		if _, hasText := pm["text"]; hasText && !textUpdated {
+		if _, hasText := pm["text"]; hasText && pm["thought"] != true && !textUpdated {
 			// Replace with merged text
 			newPart := make(map[string]any)
 			for k, v := range pm {
@@ -2492,7 +2505,7 @@ type UpstreamHTTPResult struct {
 	Body       []byte
 }
 
-func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool) (*ClaudeUsage, error) {
+func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Context, resp *http.Response, isOAuth bool, mappedModel string) (*ClaudeUsage, error) {
 	if s.cfg != nil && s.cfg.Gateway.GeminiDebugResponseHeaders {
 		logger.LegacyPrintf("service.gemini_messages_compat", "[GeminiAPI] ========== Response Headers ==========")
 		for key, values := range resp.Header {
@@ -2515,6 +2528,9 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 		}
 	}
 
+	if err := checkGeminiOutput(mappedModel, respBody); err != nil {
+		return nil, err
+	}
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
 
 	contentType := resp.Header.Get("Content-Type")

@@ -150,7 +150,7 @@ func (s *OpenAIGatewayService) bufferChatCompletionsAsAnthropic(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
-	ccResp, usage, err := s.readCCUpstreamJSONResponse(c, account, resp, writeAnthropicError)
+	ccResp, usage, err := s.readCCUpstreamJSONResponse(c, account, resp, upstreamModel, writeAnthropicError)
 	if err != nil {
 		return nil, err
 	}
@@ -187,6 +187,9 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
+	if err := s.checkGeminiChatStream(account, upstreamModel, resp); err != nil {
+		return nil, err
+	}
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
 	ccState := apicompat.NewChatCompletionsToResponsesStreamState(originalModel)

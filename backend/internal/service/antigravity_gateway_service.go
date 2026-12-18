@@ -1750,6 +1750,9 @@ func (s *AntigravityGatewayService) Forward(ctx context.Context, c *gin.Context,
 		}
 	}
 
+	if err := s.checkGeminiStream(mappedModel, resp); err != nil {
+		return nil, err
+	}
 	requestID := resp.Header.Get("x-request-id")
 	if requestID != "" {
 		c.Header("x-request-id", requestID)
@@ -2456,6 +2459,9 @@ func (s *AntigravityGatewayService) ForwardGemini(ctx context.Context, c *gin.Co
 	}
 
 handleSuccess:
+	if err := s.checkGeminiStream(billingModel, resp); err != nil {
+		return nil, err
+	}
 	requestID := resp.Header.Get("x-request-id")
 	if requestID != "" {
 		c.Header("x-request-id", requestID)
