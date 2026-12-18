@@ -5011,10 +5011,13 @@ type openaiStreamingResult struct {
 	firstTokenMs *int
 }
 
+// 直连 Chat 的工具名和参数由调用方定义，不能按 Codex 到 OpenCode 的规则改写。
+func shouldCorrectCodexTools(account *Account) bool {
+	return (account == nil || account.Platform != PlatformGrok) && !shouldForwardChatCompletionsDirect(account)
+}
+
 func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp *http.Response, c *gin.Context, account *Account, startTime time.Time, originalModel, mappedModel string) (*openaiStreamingResult, error) {
-	if err := s.checkGeminiChatStream(account, mappedModel, resp); err != nil {
-		return nil, err
-	}
+	correctCodexTools := shouldCorrectCodexTools(account)
 	geminiSignatures := s.newGeminiSignatureCollector(c, account)
 	observer := ensureUpstreamResponseModelObservation(c)
 	if s.responseHeaderFilter != nil {
@@ -5269,8 +5272,7 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 				sawFailedEvent = true
 			}
 
-			// Codex tool aliases are client compatibility behavior; xAI tool names are native.
-			if account == nil || account.Platform != PlatformGrok {
+			if correctCodexTools {
 				if correctedData, corrected := s.toolCorrector.CorrectToolCallsInSSEBytes(dataBytes); corrected {
 					dataBytes = correctedData
 					data = string(correctedData)
@@ -5686,6 +5688,11 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	}
 
 	bodyLooksLikeSSE := bodyHasSSEFraming(body)
+	if account.Platform == PlatformGemini {
+		if err := checkGeminiOutput(mappedModel, body); err != nil {
+			return nil, err
+		}
+	}
 
 	// Detect SSE responses for ALL account types via Content-Type header.
 	// Some OpenAI-compatible upstreams (including other sub2api instances)
@@ -5708,11 +5715,6 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 	// false positives when ordinary response text contains SSE-looking text.
 	if account.Type == AccountTypeOAuth && bodyLooksLikeSSE {
 		return s.handleSSEToJSON(resp, c, account, body, originalModel, mappedModel)
-	}
-	if account.Platform == PlatformGemini {
-		if err := checkGeminiOutput(mappedModel, body); err != nil {
-			return nil, err
-		}
 	}
 	body = normalizeGeminiOpenAIFinishReasons(account, body, nil)
 	ensureUpstreamResponseModelObservation(c).ObserveOpenAI(body, strings.TrimSpace(gjson.GetBytes(body, "type").String()))
@@ -5812,8 +5814,7 @@ func (s *OpenAIGatewayService) handleSSEToJSON(resp *http.Response, c *gin.Conte
 		if originalModel != mappedModel {
 			body = s.replaceModelInResponseBody(body, mappedModel, originalModel)
 		}
-		// Codex tool aliases must not rewrite native xAI tool names.
-		if account == nil || account.Platform != PlatformGrok {
+		if shouldCorrectCodexTools(account) {
 			body = s.correctToolCallsInResponseBody(body)
 		}
 	} else {

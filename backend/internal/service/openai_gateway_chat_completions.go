@@ -604,13 +604,11 @@ func (s *OpenAIGatewayService) forwardOpenAICompatibleChatCompletions(
 		}
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if fo, peekErr := s.peekAndFailoverOpenAICompatibleFakeRateLimit(ctx, c, account, resp, upstreamModel); peekErr != nil {
-		return nil, peekErr
-	} else if fo != nil {
-		return nil, fo
+	clientStream := chatReq != nil && chatReq.Stream
+	if err := s.checkChatCompletionUpstream(ctx, c, account, resp, upstreamModel, clientStream); err != nil {
+		return nil, err
 	}
 
-	clientStream := chatReq != nil && chatReq.Stream
 	var usage *OpenAIUsage
 	var firstTokenMs *int
 	if clientStream {

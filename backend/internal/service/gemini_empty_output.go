@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -15,9 +16,12 @@ import (
 
 // 原生 Gemini 与 OpenAI 兼容接口可能将思考用量、正文和结束原因拆在不同帧。
 type geminiOutputState struct {
-	thought   bool
-	stop      bool
-	malformed bool
+	thought       bool
+	stop          bool
+	invalidReason string
+	sawPayload    bool
+	sawList       bool
+	sawChoice     bool
 }
 
 func isGemini4Model(model string) bool {
@@ -31,13 +35,20 @@ func (s *geminiOutputState) observe(data []byte) bool {
 	if inner := root.Get("response"); inner.IsObject() {
 		root = inner
 	}
+	if len(bytes.TrimSpace(data)) == 0 || (root.IsObject() && strings.TrimSpace(root.Raw[1:]) == "}") {
+		return false
+	}
+	s.sawPayload = true
 	if root.Get("promptFeedback.blockReason").String() != "" || root.Get("error").IsObject() {
 		return true
 	}
 	if root.Get("usageMetadata.thoughtsTokenCount").Int() > 0 || root.Get("usage.completion_tokens_details.reasoning_tokens").Int() > 0 {
 		s.thought = true
 	}
-	for _, candidate := range root.Get("candidates").Array() {
+	candidates, choices := root.Get("candidates"), root.Get("choices")
+	s.sawList = s.sawList || candidates.IsArray() || choices.IsArray()
+	for _, candidate := range candidates.Array() {
+		s.sawChoice = true
 		for _, part := range candidate.Get("content.parts").Array() {
 			if part.Get("functionCall.name").String() != "" || part.Get("inlineData.data").String() != "" ||
 				part.Get("fileData.fileUri").String() != "" || part.Get("executableCode").IsObject() || part.Get("codeExecutionResult").IsObject() {
@@ -53,7 +64,8 @@ func (s *geminiOutputState) observe(data []byte) bool {
 			return true
 		}
 	}
-	for _, choice := range root.Get("choices").Array() {
+	for _, choice := range choices.Array() {
+		s.sawChoice = true
 		msg := choice.Get("delta")
 		if !msg.IsObject() {
 			msg = choice.Get("message")
@@ -91,27 +103,39 @@ func (s *geminiOutputState) observe(data []byte) bool {
 }
 
 func (s *geminiOutputState) observeFinish(reason string) bool {
-	switch strings.ToUpper(strings.TrimSpace(reason)) {
+	reason = strings.ToUpper(strings.TrimSpace(reason))
+	switch reason {
 	case "", "FINISH_REASON_UNSPECIFIED":
 	case "STOP":
 		s.stop = true
-	case "MALFORMED_RESPONSE", "CONTENT_FILTER: MALFORMED_RESPONSE", "CONTENT_FILTER:MALFORMED_RESPONSE":
-		s.malformed = true
 	default:
-		// 保留安全拦截、达到长度上限等原有语义。
-		return true
+		// 兼容接口可能将无效产出包装为 content_filter，不能把真正的安全拦截当作重试。
+		reason = strings.TrimSpace(strings.TrimPrefix(reason, "CONTENT_FILTER:"))
+		switch reason {
+		case "MALFORMED_RESPONSE", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS":
+			s.invalidReason = reason
+		default:
+			return true
+		}
 	}
 	return false
 }
 
 func (s *geminiOutputState) err() error {
-	if !s.malformed && (!s.stop || !s.thought) {
+	var message string
+	switch {
+	case s.invalidReason != "":
+		message = "Gemini returned " + s.invalidReason + " with no usable output"
+	case s.stop && s.thought:
+		message = "Gemini returned STOP with only thinking tokens and no usable output"
+	case s.thought:
+		message = "Gemini returned only thinking tokens and no usable output"
+	case !s.sawPayload || (s.sawList && !s.sawChoice):
+		message = "Gemini returned no candidates"
+	default:
 		return nil
 	}
-	message := "Gemini returned STOP with only thinking tokens and no usable output"
-	if s.malformed {
-		message = "Gemini returned MALFORMED_RESPONSE with no usable output"
-	}
+	slog.Warn("gemini_empty_output", "reason", message)
 	return &UpstreamFailoverError{
 		StatusCode:             http.StatusBadGateway,
 		ResponseBody:           []byte(`{"error":{"type":"upstream_error","message":"` + message + `"}}`),
@@ -120,18 +144,34 @@ func (s *geminiOutputState) err() error {
 }
 
 func checkGeminiOutput(model string, body []byte) error {
+	if !isGemini4Model(model) {
+		return nil
+	}
 	var state geminiOutputState
-	if !isGemini4Model(model) || state.observe(body) {
+	// 非流式请求也可能收到 SSE；按帧判断，不能把单独的 usage 当作空响应。
+	body = bytes.TrimSpace(body)
+	if len(body) > 0 && body[0] != '{' && bodyHasSSEFraming(body) {
+		for line := range bytes.Lines(body) {
+			if done, err := state.observeLine(line); done {
+				return err
+			}
+		}
+	} else if state.observe(body) {
 		return nil
 	}
 	return state.err()
 }
 
-func (s *OpenAIGatewayService) checkGeminiChatStream(account *Account, model string, resp *http.Response) error {
-	if account == nil || account.Platform != PlatformGemini {
-		return nil
+func (s *geminiOutputState) observeLine(line []byte) (bool, error) {
+	data, ok := bytes.CutPrefix(line, []byte("data:"))
+	if !ok {
+		return false, nil
 	}
-	return checkGeminiStreamOutput(model, resp, s.cfg)
+	data = bytes.TrimSpace(data)
+	if bytes.Equal(data, []byte("[DONE]")) {
+		return true, s.err()
+	}
+	return s.observe(data), nil
 }
 
 func (s *AntigravityGatewayService) checkGeminiStream(model string, resp *http.Response) error {
@@ -149,11 +189,15 @@ func checkGeminiStreamOutput(model string, resp *http.Response, cfg *config.Conf
 		return nil
 	}
 	var prefix bytes.Buffer
+	return readGeminiStreamPrefix(resp, cfg, &prefix)
+}
+
+func readGeminiStreamPrefix(resp *http.Response, cfg *config.Config, prefix *bytes.Buffer) error {
 	var state geminiOutputState
 	original := resp.Body
 	// 只限制尚未确认有可用输出的前缀；超限不能跳过校验并返回空成功。
 	limited := &io.LimitedReader{R: original, N: resolveUpstreamResponseReadLimit(cfg) + 1}
-	reader := bufio.NewReader(io.TeeReader(limited, &prefix))
+	reader := bufio.NewReader(io.TeeReader(limited, prefix))
 	// 预读阶段还没进入常规流读取循环，沿用同一上游空闲超时，收到数据后重新计时。
 	var timer *time.Timer
 	var closed chan struct{}
@@ -178,19 +222,20 @@ func checkGeminiStreamOutput(model string, resp *http.Response, cfg *config.Conf
 		if limited.N == 0 && reader.Buffered() == 0 {
 			return ErrUpstreamResponseBodyTooLarge
 		}
-		if data, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-			data = bytes.TrimSpace(data)
-			if bytes.Equal(data, []byte("[DONE]")) {
-				break
+		if done, failure := state.observeLine(line); done {
+			if failure != nil {
+				return failure
 			}
-			if state.observe(data) {
+			break
+		}
+		if err == io.EOF {
+			// 部分上游即使请求流式也只返回一份完整 JSON。
+			if raw := bytes.TrimSpace(prefix.Bytes()); !state.sawPayload && bytes.HasPrefix(raw, []byte("{")) && state.observe(raw) {
 				break
 			}
 			if failure := state.err(); failure != nil {
 				return failure
 			}
-		}
-		if err == io.EOF {
 			break
 		}
 		if timer != nil {
@@ -200,6 +245,6 @@ func checkGeminiStreamOutput(model string, resp *http.Response, cfg *config.Conf
 	resp.Body = struct {
 		io.Reader
 		io.Closer
-	}{io.MultiReader(&prefix, original), original}
+	}{io.MultiReader(prefix, original), original}
 	return nil
 }

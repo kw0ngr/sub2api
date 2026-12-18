@@ -18,7 +18,7 @@ import (
 func TestGemini4EmptyOutputFailover(t *testing.T) {
 	for _, path := range []string{"/v1beta/models/client:generateContent", "/v1/messages", "/v1/chat/completions", "/v1/responses"} {
 		for _, stream := range []bool{false, true} {
-			for _, reason := range []string{"STOP", "MALFORMED_RESPONSE"} {
+			for _, reason := range []string{"STOP", "MALFORMED_RESPONSE", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS"} {
 				t.Run(fmt.Sprintf("%s/%t/%s", path, stream, reason), func(t *testing.T) {
 					account := &Account{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{
 						"api_key": "test", "model_mapping": map[string]any{"client": "gemini-4-argon"},
@@ -89,6 +89,16 @@ func TestGemini4OutputClassification(t *testing.T) {
 		{"wrapped signature", `{"response":{"candidates":[{"finishReason":"MALFORMED_RESPONSE","content":{"parts":[{"thoughtSignature":"sig"}]}}]}}`, true},
 		{"chat reasoning", `{"choices":[{"finish_reason":"stop","message":{"reasoning_content":"plan","content":" "}}]}`, true},
 		{"chat filter malformed", `{"choices":[{"finish_reason":"content_filter: MALFORMED_RESPONSE","message":{}}]}`, true},
+		{"chat invalid tool", `{"choices":[{"finish_reason":"content_filter:  malformed_function_call","message":{}}]}`, true},
+		{"no choices", `{"choices":[],"usage":{"prompt_tokens":0,"completion_tokens":0}}`, true},
+		{"empty body", ` `, true},
+		{"empty envelope", `{"response":{}}`, true},
+		{"provider error", `{"error":{"code":429}}`, false},
+		{"no candidates", `{"response":{"candidates":[],"usageMetadata":{"thoughtsTokenCount":3}}}`, true},
+		{"empty blocked", `{"candidates":[],"promptFeedback":{"blockReason":"SAFETY"}}`, false},
+		{"valid zero usage", `{"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}`, false},
+		{"tool before failure", `{"choices":[{"message":{"tool_calls":[{"function":{"name":"fetch"}}]},"finish_reason":"unexpected_tool_call"}]}`, false},
+		{"filter is not stop", `{"choices":[{"finish_reason":"content_filter: STOP","message":{"reasoning":"plan"}}]}`, false},
 		{"chat thought part", `{"choices":[{"finish_reason":"stop","message":{"content":[{"type":"thinking","thinking":"plan"},{"type":"text","text":""}]}}]}`, true},
 		{"safety", `{"candidates":[{"finishReason":"SAFETY"}],"usageMetadata":{"thoughtsTokenCount":7}}`, false},
 		{"blocked", `{"promptFeedback":{"blockReason":"SAFETY"},"candidates":[{"finishReason":"MALFORMED_RESPONSE"}]}`, false},
@@ -104,6 +114,62 @@ func TestGemini4OutputClassification(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.fail, checkGeminiOutput("models/gemini-4-carbon", []byte(tc.body)) != nil)
 			require.NoError(t, checkGeminiOutput("gemini-3.8-flash", []byte(tc.body)))
+		})
+	}
+}
+
+func TestGemini4StreamEmptyOrLateChoice(t *testing.T) {
+	const usage = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":0}}\n\n"
+	const answer = "data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"OK\"}}]}\n\n"
+	const invalid = "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"malformed_response\"}]}\n\n"
+	const thinking = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\n"
+	const done = "data: [DONE]\n\n"
+	for _, stream := range []string{done, usage + done, thinking + done, thinking} {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+		var failure *UpstreamFailoverError
+		require.ErrorAs(t, checkGeminiStreamOutput("gemini-4-neon", resp, nil), &failure)
+	}
+	for _, stream := range []string{usage + answer + done, invalid + answer + usage + done, "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n" + usage + done} {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
+		require.NoError(t, checkGeminiStreamOutput("gemini-4-neon", resp, nil))
+		got, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.Equal(t, stream, string(got))
+	}
+}
+
+func TestGemini4ChatPreflight(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		frame  string
+		status int
+	}{
+		{"buffered SSE", false, `{"choices":[{"finish_reason":"malformed_response"}]}`, 502},
+		{"short stream", true, `{"choices":[{"finish_reason":"malformed_response"}]}`, 502},
+		{"rate limit", true, `{"id":"chatcmpl-freeblock-test","choices":[{"delta":{"content":"blocked"}}]}`, 429},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := "data: " + tc.frame + "\n\ndata: [DONE]\n\n"
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(data))}
+			if tc.stream {
+				body := newOpenAIChatBlockingReadCloser([]byte(data))
+				resp.Body = body
+				timer := time.AfterFunc(2*time.Second, func() { _ = body.Close() })
+				defer timer.Stop()
+			}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, httpUpstream: &httpUpstreamRecorder{resp: resp}}
+			account := &Account{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{"api_key": "test"}}
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			req := fmt.Sprintf(`{"model":"gemini-4-neon","stream":%t,"messages":[{"role":"user","content":"hi"}]}`, tc.stream)
+			start := time.Now()
+			_, err := svc.ForwardAsChatCompletions(context.Background(), c, account, []byte(req), "", "")
+			require.Less(t, time.Since(start), time.Second)
+			var failure *UpstreamFailoverError
+			require.ErrorAs(t, err, &failure)
+			require.Equal(t, tc.status, failure.StatusCode)
+			require.False(t, c.Writer.Written())
 		})
 	}
 }

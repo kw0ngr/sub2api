@@ -134,16 +134,31 @@ func (s *OpenAIGatewayService) failoverOpenAICompatibleFakeRateLimit(
 	)
 }
 
-func (s *OpenAIGatewayService) peekAndFailoverOpenAICompatibleFakeRateLimit(
+func (s *OpenAIGatewayService) checkChatCompletionUpstream(
 	ctx context.Context,
 	c *gin.Context,
 	account *Account,
 	resp *http.Response,
 	upstreamModel string,
-) (*UpstreamFailoverError, error) {
-	prefix, err := peekHTTPResponseBody(resp, openAICompatibleFakeRateLimitPeekBytes)
-	if err != nil {
-		return nil, err
+	stream bool,
+) error {
+	var prefix []byte
+	if stream && account != nil && account.Platform == PlatformGemini && isGemini4Model(upstreamModel) {
+		// 复用首个有效输出前的预读，不能先阻塞等待 8 KiB 或连接关闭。
+		var buf bytes.Buffer
+		if err := readGeminiStreamPrefix(resp, s.cfg, &buf); err != nil {
+			return err
+		}
+		prefix = buf.Bytes()[:min(buf.Len(), openAICompatibleFakeRateLimitPeekBytes)]
+	} else {
+		var err error
+		prefix, err = peekHTTPResponseBody(resp, openAICompatibleFakeRateLimitPeekBytes)
+		if err != nil {
+			return err
+		}
 	}
-	return s.failoverOpenAICompatibleFakeRateLimit(ctx, c, account, resp, prefix, upstreamModel), nil
+	if fo := s.failoverOpenAICompatibleFakeRateLimit(ctx, c, account, resp, prefix, upstreamModel); fo != nil {
+		return fo
+	}
+	return nil
 }

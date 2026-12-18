@@ -244,10 +244,8 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		return s.handleErrorResponse(ctx, resp, c, account, chatBody, billingModel)
 	}
 
-	if fo, peekErr := s.peekAndFailoverOpenAICompatibleFakeRateLimit(ctx, c, account, resp, upstreamModel); peekErr != nil {
-		return nil, peekErr
-	} else if fo != nil {
-		return nil, fo
+	if err := s.checkChatCompletionUpstream(ctx, c, account, resp, upstreamModel, clientStream); err != nil {
+		return nil, err
 	}
 
 	if clientStream {
@@ -310,9 +308,6 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 	startTime time.Time,
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
-	if err := s.checkGeminiChatStream(account, upstreamModel, resp); err != nil {
-		return nil, err
-	}
 	writeStreamHeaders := s.newStreamHeaderWriter(c, resp.Header)
 
 	state := apicompat.NewChatCompletionsToResponsesStreamState(originalModel)

@@ -1,9 +1,49 @@
 package service
 
 import (
+	"context"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
+
+func TestOpenAIStreamingToolCorrectionByRoute(t *testing.T) {
+	for _, platform := range []string{PlatformGemini, PlatformDeepSeek, PlatformOpenRouter, PlatformGrok, PlatformOpenAI} {
+		t.Run(platform, func(t *testing.T) {
+			account := &Account{ID: 1, Platform: platform, Type: AccountTypeAPIKey}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			const delta = `{"choices":[{"index":0,"delta":{"tool_calls":[` +
+				`{"index":0,"function":{"name":"search_files","arguments":"{}"}},` +
+				`{"index":1,"function":{"name":"list_files","arguments":"{}"}},` +
+				`{"index":2,"function":{"name":"apply_patch","arguments":"{\"file_path\":\"x\"}"}},` +
+				`{"index":3,"function":{"name":"readFile","arguments":"{}"}},` +
+				`{"index":4,"function":{"name":"bash","arguments":"{\"work_dir\":\"x\"}"}}]},"finish_reason":"tool_calls"}]}`
+			body := "data: " + delta + "\n\ndata: [DONE]\n\n"
+			resp := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body))}
+			svc := &OpenAIGatewayService{cfg: &config.Config{}, toolCorrector: NewCodexToolCorrector()}
+			_, err := svc.handleStreamingResponse(context.Background(), resp, c, account, time.Now(), "gemini-4-neon", "gemini-4-neon")
+			require.NoError(t, err)
+			if platform == PlatformOpenAI {
+				require.Contains(t, rec.Body.String(), `"name":"grep"`)
+				require.Contains(t, rec.Body.String(), `"name":"edit"`)
+				return
+			}
+			for _, name := range []string{"search_files", "list_files", "apply_patch", "readFile", "file_path", "work_dir"} {
+				require.Contains(t, rec.Body.String(), name)
+			}
+			require.Zero(t, svc.toolCorrector.GetStats().TotalCorrected)
+		})
+	}
+}
 
 // TestOpenAIGatewayService_ToolCorrection 测试 OpenAIGatewayService 中的工具修正集成
 func TestOpenAIGatewayService_ToolCorrection(t *testing.T) {

@@ -123,6 +123,11 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 		return nil, OpenAIUsage{}, err
 	}
 
+	if account != nil && account.Platform == PlatformGemini {
+		if err := checkGeminiOutput(upstreamModel, respBody); err != nil {
+			return nil, OpenAIUsage{}, err
+		}
+	}
 	var ccResp apicompat.ChatCompletionsResponse
 	if err := json.Unmarshal(respBody, &ccResp); err != nil {
 		if writeError != nil {
@@ -131,11 +136,6 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 		return nil, OpenAIUsage{}, fmt.Errorf("parse chat completions response: %w", err)
 	}
 
-	if account != nil && account.Platform == PlatformGemini {
-		if err := checkGeminiOutput(upstreamModel, respBody); err != nil {
-			return nil, OpenAIUsage{}, err
-		}
-	}
 	s.newGeminiSignatureCollector(c, account).observe(respBody)
 
 	usage := OpenAIUsage{}
