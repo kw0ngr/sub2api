@@ -205,7 +205,9 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			forwardBody = h.gatewayService.ReplaceModelInBody(body, channelMapping.MappedModel)
 		}
 		writerSizeBeforeForward := c.Writer.Size()
-		result, err := h.gatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, promptCacheKey, "")
+		result, err := forwardWithGeminiEmptyRetry(c.Request.Context(), c, account, switchCount, func() (*service.OpenAIForwardResult, error) {
+			return h.gatewayService.ForwardAsChatCompletions(c.Request.Context(), c, account, forwardBody, promptCacheKey, "")
+		})
 
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		if accountReleaseFunc != nil {
@@ -230,6 +232,10 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
+				if failoverErr.GeminiEmptyOutput && c.Writer.Written() {
+					h.handleFailoverExhausted(c, failoverErr, true)
+					return
+				}
 				cyberSafetyRetry := openAIFailoverIsCyberSafetyRetry(failoverErr)
 				effectiveMaxSwitches := openAIEffectiveFailoverMaxSwitches(maxAccountSwitches, failoverErr)
 				// cyber_policy is request-specific rather than an account-health signal.
@@ -239,7 +245,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
 				}
 				// Pool mode: retry on the same account
-				if failoverErr.RetryableOnSameAccount {
+				if failoverErr.RetryableOnSameAccount && !failoverErr.GeminiEmptyOutput {
 					retryLimit := account.GetPoolModeRetryCount()
 					if sameAccountRetryCount[account.ID] < retryLimit {
 						sameAccountRetryCount[account.ID]++

@@ -146,7 +146,7 @@ func (s *OpenAIGatewayService) checkChatCompletionUpstream(
 	if stream && account != nil && account.Platform == PlatformGemini && isGemini4Model(upstreamModel) {
 		// 复用首个有效输出前的预读，不能先阻塞等待 8 KiB 或连接关闭。
 		var buf bytes.Buffer
-		if err := readGeminiStreamPrefix(resp, s.cfg, &buf); err != nil {
+		if err := readGeminiStreamPrefix(ctx, resp, s.cfg, &buf); err != nil {
 			return err
 		}
 		prefix = buf.Bytes()[:min(buf.Len(), openAICompatibleFakeRateLimitPeekBytes)]

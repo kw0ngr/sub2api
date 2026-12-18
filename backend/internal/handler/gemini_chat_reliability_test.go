@@ -25,6 +25,10 @@ func (upstream *geminiChatRegressionUpstream) Do(req *http.Request, _ string, _ 
 }
 
 func geminiRegressionRouter(t *testing.T, do func(*http.Request) (*http.Response, error), platforms ...string) *gin.Engine {
+	return geminiRouterWithUpstream(t, &geminiChatRegressionUpstream{do: do}, platforms...)
+}
+
+func geminiRouterWithUpstream(t *testing.T, upstream service.HTTPUpstream, platforms ...string) *gin.Engine {
 	t.Helper()
 	platform := service.PlatformGemini
 	baseURL := "https://generativelanguage.googleapis.com"
@@ -48,7 +52,7 @@ func geminiRegressionRouter(t *testing.T, do func(*http.Request) (*http.Response
 	billing := service.NewBillingCacheService(nil, nil, nil, nil, cfg)
 	t.Cleanup(billing.Stop)
 	gateway := service.NewOpenAIGatewayService(repo, nil, nil, nil, nil, nil, nil, cfg, nil, nil,
-		service.NewBillingService(cfg, nil), nil, billing, &geminiChatRegressionUpstream{do: do},
+		service.NewBillingService(cfg, nil), nil, billing, upstream,
 		&service.DeferredService{}, nil, nil, nil, nil, nil, nil)
 	cache := &concurrencyCacheMock{
 		acquireUserSlotFn:    func(context.Context, int64, int, string) (bool, error) { return true, nil },
@@ -66,6 +70,92 @@ func geminiRegressionRouter(t *testing.T, do func(*http.Request) (*http.Response
 	router.POST("/v1/chat/completions", h.ChatCompletions)
 	router.POST("/v1/responses", h.Responses)
 	return router
+}
+
+type geminiEmptyUpstream struct {
+	service.HTTPUpstream
+	ids       []int64
+	recoverOn int
+}
+
+func (u *geminiEmptyUpstream) Do(_ *http.Request, _ string, id int64, _ int) (*http.Response, error) {
+	u.ids = append(u.ids, id)
+	data := `{"choices":[{"delta":{"role":"assistant"},"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":48}}`
+	if len(u.ids) == u.recoverOn {
+		data = `{"choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":1}}`
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader("data: " + data + "\n\ndata: [DONE]\n\n"))}, nil
+}
+
+func TestGemini4EmptyChatRetryBudget(t *testing.T) {
+	for _, recoverOn := range []int{0, 2, 3} {
+		up := &geminiEmptyUpstream{recoverOn: recoverOn}
+		router := geminiRouterWithUpstream(t, up)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+			strings.NewReader(`{"model":"gemini-4-neon","messages":[{"role":"user","content":"hi"}],"stream":true}`)))
+		want := recoverOn
+		if want == 0 {
+			want = 3
+		}
+		require.Len(t, up.ids, want)
+		require.Equal(t, up.ids[0], up.ids[1])
+		if want == 3 {
+			require.NotEqual(t, up.ids[0], up.ids[2])
+		}
+		require.NotContains(t, rec.Body.String(), `"completion_tokens":48`)
+		if recoverOn == 0 {
+			require.Equal(t, http.StatusBadGateway, rec.Code)
+		} else {
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.Contains(t, rec.Body.String(), "answer")
+			require.Equal(t, 1, strings.Count(rec.Body.String(), "[DONE]"))
+		}
+	}
+}
+
+func TestGemini4EmptyRetryGuards(t *testing.T) {
+	failure := &service.UpstreamFailoverError{StatusCode: 502, RetryableOnSameAccount: true, GeminiEmptyOutput: true}
+	require.Equal(t, 0, openAIEffectiveFailoverMaxSwitches(0, failure))
+	require.Equal(t, 1, openAIEffectiveFailoverMaxSwitches(50, failure))
+	for _, tc := range []string{"committed", "disabled", "cancelled", "real 502", "switched"} {
+		t.Run(tc, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			account := &service.Account{ID: 1, Platform: service.PlatformGemini, Type: service.AccountTypeAPIKey}
+			switches, calls := 0, 0
+			err := *failure
+			switch tc {
+			case "committed":
+				c.String(200, "first")
+			case "disabled":
+				account.Credentials = map[string]any{"pool_mode": true, "pool_mode_retry_count": 0}
+			case "cancelled":
+				cancel()
+			case "real 502":
+				err.GeminiEmptyOutput = false
+			case "switched":
+				switches = 1
+			}
+			_, got := forwardWithGeminiEmptyRetry(ctx, c, account, switches, func() (*service.OpenAIForwardResult, error) { calls++; return nil, &err })
+			require.Error(t, got)
+			require.Equal(t, 1, calls)
+		})
+	}
+}
+
+func TestGemini4NativeEmptyFailoverBound(t *testing.T) {
+	fs := NewFailoverState(50, false)
+	mock := &mockTempUnscheduler{}
+	err := &service.UpstreamFailoverError{StatusCode: 502, RetryableOnSameAccount: true, GeminiEmptyOutput: true}
+	require.Equal(t, FailoverContinue, fs.HandleFailoverError(t.Context(), mock, 1, service.PlatformGemini, err))
+	require.Zero(t, fs.SwitchCount)
+	require.Equal(t, FailoverContinue, fs.HandleFailoverError(t.Context(), mock, 1, service.PlatformGemini, err))
+	require.Equal(t, 1, fs.SwitchCount)
+	require.Equal(t, FailoverExhausted, fs.HandleFailoverError(t.Context(), mock, 2, service.PlatformGemini, err))
+	require.Empty(t, mock.calls)
 }
 
 func TestGeminiExpiredToolHistoryUsesFallbackAndForwards(t *testing.T) {

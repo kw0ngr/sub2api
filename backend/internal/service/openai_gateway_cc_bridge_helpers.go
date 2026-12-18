@@ -124,7 +124,7 @@ func (s *OpenAIGatewayService) readCCUpstreamJSONResponse(
 	}
 
 	if account != nil && account.Platform == PlatformGemini {
-		if err := checkGeminiOutput(upstreamModel, respBody); err != nil {
+		if err := checkGeminiOutput(c, upstreamModel, respBody); err != nil {
 			return nil, OpenAIUsage{}, err
 		}
 	}

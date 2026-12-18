@@ -11,8 +11,11 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func TestGemini4EmptyOutputFailover(t *testing.T) {
@@ -69,6 +72,7 @@ func TestGemini4EmptyOutputFailover(t *testing.T) {
 					require.ErrorAs(t, err, &failover)
 					require.Equal(t, http.StatusBadGateway, failover.StatusCode)
 					require.True(t, failover.RetryableOnSameAccount)
+					require.True(t, failover.GeminiEmptyOutput)
 					require.Contains(t, string(failover.ResponseBody), reason)
 					require.False(t, c.Writer.Written())
 					require.Empty(t, rec.Body.String())
@@ -94,6 +98,7 @@ func TestGemini4OutputClassification(t *testing.T) {
 		{"empty body", ` `, true},
 		{"empty envelope", `{"response":{}}`, true},
 		{"provider error", `{"error":{"code":429}}`, false},
+		{"count tokens", `{"totalTokens":23}`, false},
 		{"no candidates", `{"response":{"candidates":[],"usageMetadata":{"thoughtsTokenCount":3}}}`, true},
 		{"empty blocked", `{"candidates":[],"promptFeedback":{"blockReason":"SAFETY"}}`, false},
 		{"valid zero usage", `{"choices":[{"message":{"content":"OK"}}],"usage":{"prompt_tokens":0,"completion_tokens":0}}`, false},
@@ -103,7 +108,18 @@ func TestGemini4OutputClassification(t *testing.T) {
 		{"safety", `{"candidates":[{"finishReason":"SAFETY"}],"usageMetadata":{"thoughtsTokenCount":7}}`, false},
 		{"blocked", `{"promptFeedback":{"blockReason":"SAFETY"},"candidates":[{"finishReason":"MALFORMED_RESPONSE"}]}`, false},
 		{"limit", `{"candidates":[{"finishReason":"MAX_TOKENS"}],"usageMetadata":{"thoughtsTokenCount":7}}`, false},
-		{"ordinary stop", `{"candidates":[{"finishReason":"STOP"}]}`, false},
+		{"bare empty stop", `{"candidates":[{"finishReason":"STOP"}]}`, true},
+		{"unclassified completion tokens", `{"choices":[{"finish_reason":"stop","message":{"content":null}}],"usage":{"completion_tokens":48}}`, true},
+		{"usage only", `{"usage":{"completion_tokens":48}}`, true},
+		{"native usage only", `{"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2}}`, true},
+		{"empty role", `{"choices":[{"message":{"role":"assistant"}}]}`, true},
+		{"unnamed tool", `{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"id":"x","function":{"arguments":"{}"}}]}}]}`, true},
+		{"tool finish only", `{"choices":[{"finish_reason":"function_call","message":{}}]}`, true},
+		{"other empty", `{"choices":[{"finish_reason":"content_filter: OTHER","message":{}}]}`, true},
+		{"valid old tool", `{"choices":[{"finish_reason":"function_call","message":{"function_call":{"name":"ok"}}}]}`, false},
+		{"ordinary answer", `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"text":"ok"}]}}]}`, false},
+		{"filter", `{"choices":[{"finish_reason":"content_filter","message":{}}]}`, false},
+		{"audio", `{"choices":[{"finish_reason":"stop","message":{"audio":{"data":"audio"}}}]}`, false},
 		{"nonempty candidate", `{"candidates":[{"finishReason":"MALFORMED_RESPONSE"},{"content":{"parts":[{"text":"answer"}]}}]}`, false},
 		{"image", `{"candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{"data":"AQ=="}}]}}],"usageMetadata":{"thoughtsTokenCount":7}}`, false},
 		{"tool", `{"candidates":[{"finishReason":"MALFORMED_RESPONSE","content":{"parts":[{"functionCall":{"name":"read_file","args":{}}}]}}]}`, false},
@@ -112,10 +128,25 @@ func TestGemini4OutputClassification(t *testing.T) {
 		{"chat safety", `{"choices":[{"finish_reason":"content_filter: SAFETY","message":{"reasoning":"plan"}}]}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			require.Equal(t, tc.fail, checkGeminiOutput("models/gemini-4-carbon", []byte(tc.body)) != nil)
-			require.NoError(t, checkGeminiOutput("gemini-3.8-flash", []byte(tc.body)))
+			require.Equal(t, tc.fail, checkGeminiOutput(t.Context(), "models/gemini-4-carbon", []byte(tc.body)) != nil)
+			require.NoError(t, checkGeminiOutput(t.Context(), "gemini-3.8-flash", []byte(tc.body)))
 		})
 	}
+}
+
+func TestGemini4EmptyOutputDiagnostics(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	ctx := logger.IntoContext(t.Context(), zap.New(core).With(zap.String("request_id", "trace")))
+	stream := `data: {"choices":[{"delta":{"reasoning_content":"private-reasoning","tool_calls":[{"function":{"arguments":"private-args"}}]},"finish_reason":"stop"}]}`
+	stream += "\n\ndata: " + `{"choices":[],"usage":{"completion_tokens":48,"completion_tokens_details":{"reasoning_tokens":43}}}` + "\n\ndata: [DONE]\n\n"
+	require.Error(t, checkGeminiOutput(ctx, "gemini-4-neon", []byte(stream)))
+	require.NoError(t, checkGeminiOutput(ctx, "gemini-4-neon", []byte(`{"choices":[{"finish_reason":"content_filter: private-string"}]}`)))
+	require.Equal(t, 2, logs.Len())
+	entry := logs.All()[0]
+	require.Equal(t, "gemini_empty_output", entry.Message)
+	require.Equal(t, map[string]any{"request_id": "trace", "finish_reason": "STOP", "output_tokens": int64(48), "thought_tokens": int64(43), "text_bytes": int64(0), "tool_calls": int64(1), "candidates": int64(1)}, entry.ContextMap())
+	require.Equal(t, "UNRECOGNIZED", logs.All()[1].ContextMap()["finish_reason"])
+	require.NotContains(t, fmt.Sprint(logs.All()), "private-")
 }
 
 func TestGemini4StreamEmptyOrLateChoice(t *testing.T) {
@@ -124,12 +155,17 @@ func TestGemini4StreamEmptyOrLateChoice(t *testing.T) {
 	const invalid = "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"malformed_response\"}]}\n\n"
 	const thinking = "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\n"
 	const done = "data: [DONE]\n\n"
-	for _, stream := range []string{done, usage + done, thinking + done, thinking} {
+	const stop = "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n"
+	const role = "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n"
+	const placeholder = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call\"}]}}]}\n\n"
+	const name = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"read_file\"}}]}}]}\n\n"
+	const tokens = "data: {\"choices\":[],\"usage\":{\"completion_tokens\":48}}\n\n"
+	for _, stream := range []string{done, usage + done, thinking + done, thinking, stop + usage + done, role + stop + tokens + done, placeholder + tokens + done, role + tokens} {
 		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
 		var failure *UpstreamFailoverError
 		require.ErrorAs(t, checkGeminiStreamOutput("gemini-4-neon", resp, nil), &failure)
 	}
-	for _, stream := range []string{usage + answer + done, invalid + answer + usage + done, "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n" + usage + done} {
+	for _, stream := range []string{usage + answer + done, invalid + answer + usage + done, role + placeholder + name + stop + tokens + done} {
 		resp := &http.Response{Body: io.NopCloser(strings.NewReader(stream))}
 		require.NoError(t, checkGeminiStreamOutput("gemini-4-neon", resp, nil))
 		got, err := io.ReadAll(resp.Body)

@@ -1958,7 +1958,7 @@ func (s *GeminiMessagesCompatService) handleNonStreamingResponse(c *gin.Context,
 		return nil, s.writeClaudeError(c, http.StatusBadGateway, "upstream_error", "Failed to read upstream response")
 	}
 
-	if err := checkGeminiOutput(mappedModel, body); err != nil {
+	if err := checkGeminiOutput(c, mappedModel, body); err != nil {
 		return nil, err
 	}
 	unwrappedBody, err := unwrapGeminiResponse(body)
@@ -2528,7 +2528,7 @@ func (s *GeminiMessagesCompatService) handleNativeNonStreamingResponse(c *gin.Co
 		}
 	}
 
-	if err := checkGeminiOutput(mappedModel, respBody); err != nil {
+	if err := checkGeminiOutput(c, mappedModel, respBody); err != nil {
 		return nil, err
 	}
 	responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)

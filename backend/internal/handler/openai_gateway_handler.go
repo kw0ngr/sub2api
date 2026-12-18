@@ -372,7 +372,9 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		service.SetOpsLatencyMs(c, service.OpsRoutingLatencyMsKey, time.Since(routingStart).Milliseconds())
 		forwardStart := time.Now()
 		writerSizeBeforeForward := service.OpenAICompactKeepaliveAdjustedWrittenSize(c)
-		result, err := h.gatewayService.Forward(requestCtx, c, account, forwardBody)
+		result, err := forwardWithGeminiEmptyRetry(requestCtx, c, account, switchCount, func() (*service.OpenAIForwardResult, error) {
+			return h.gatewayService.Forward(requestCtx, c, account, forwardBody)
+		})
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		if accountReleaseFunc != nil {
 			accountReleaseFunc()
@@ -406,7 +408,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
 				}
 				// 池模式：同账号重试
-				if failoverErr.RetryableOnSameAccount {
+				if failoverErr.RetryableOnSameAccount && !failoverErr.GeminiEmptyOutput {
 					retryLimit := account.GetPoolModeRetryCount()
 					if sameAccountRetryCount[account.ID] < retryLimit {
 						sameAccountRetryCount[account.ID]++
@@ -884,7 +886,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		// 应用渠道模型映射到请求体
 		forwardBody := mappedBodyForMessages(channelMappingMsg.Mapped, channelMappingMsg.MappedModel)
 		writerSizeBeforeForward := c.Writer.Size()
-		result, err := h.gatewayService.ForwardAsAnthropic(c.Request.Context(), c, account, forwardBody, promptCacheKey, defaultMappedModel)
+		result, err := forwardWithGeminiEmptyRetry(c.Request.Context(), c, account, switchCount, func() (*service.OpenAIForwardResult, error) {
+			return h.gatewayService.ForwardAsAnthropic(c.Request.Context(), c, account, forwardBody, promptCacheKey, defaultMappedModel)
+		})
 
 		forwardDurationMs := time.Since(forwardStart).Milliseconds()
 		if accountReleaseFunc != nil {
@@ -915,7 +919,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
 				}
 				// 池模式：同账号重试
-				if failoverErr.RetryableOnSameAccount {
+				if failoverErr.RetryableOnSameAccount && !failoverErr.GeminiEmptyOutput {
 					retryLimit := account.GetPoolModeRetryCount()
 					if sameAccountRetryCount[account.ID] < retryLimit {
 						sameAccountRetryCount[account.ID]++
@@ -1978,10 +1982,26 @@ func openAIFailoverIsCyberSafetyRetry(failoverErr *service.UpstreamFailoverError
 	return failoverErr != nil && service.OpenAIResponseBodyLooksCyberSafetyBlocked(failoverErr.ResponseBody)
 }
 
-// openAIEffectiveFailoverMaxSwitches keeps HTTP 502 and cyber-policy denials
-// out of the account-switch retry queue. Other infrastructure failures still
-// use the configured failover budget.
+// 在已获得的账号槽内重试一次，避免重新调度时意外选到第三个账号。
+func forwardWithGeminiEmptyRetry(ctx context.Context, c *gin.Context, account *service.Account, switches int, forward func() (*service.OpenAIForwardResult, error)) (*service.OpenAIForwardResult, error) {
+	result, err := forward()
+	var failure *service.UpstreamFailoverError
+	if err == nil || switches != 0 || !errors.As(err, &failure) || !failure.GeminiEmptyOutput ||
+		!failure.RetryableOnSameAccount || account.GetPoolModeRetryCount() == 0 || c.Writer.Written() {
+		return result, err
+	}
+	if !sleepWithContext(ctx, sameAccountRetryDelay) {
+		return nil, ctx.Err()
+	}
+	logger.FromContext(ctx).Warn("gemini_empty_same_account_retry", zap.Int64("account_id", account.ID))
+	return forward()
+}
+
+// 网关合成的空产出错误只允许换号一次；真实 HTTP 502 和策略拦截仍不换号。
 func openAIEffectiveFailoverMaxSwitches(configured int, failoverErr *service.UpstreamFailoverError) int {
+	if failoverErr != nil && failoverErr.GeminiEmptyOutput {
+		return min(configured, 1)
+	}
 	if failoverErr != nil && failoverErr.StatusCode == http.StatusBadGateway {
 		return 0
 	}

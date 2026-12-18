@@ -5689,7 +5689,7 @@ func (s *OpenAIGatewayService) handleNonStreamingResponse(ctx context.Context, r
 
 	bodyLooksLikeSSE := bodyHasSSEFraming(body)
 	if account.Platform == PlatformGemini {
-		if err := checkGeminiOutput(mappedModel, body); err != nil {
+		if err := checkGeminiOutput(ctx, mappedModel, body); err != nil {
 			return nil, err
 		}
 	}
