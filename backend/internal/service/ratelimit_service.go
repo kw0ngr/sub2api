@@ -1098,12 +1098,37 @@ func (s *RateLimitService) handleAPIKeyTemporaryCooldown(ctx context.Context, ac
 			}
 		}
 		reason := buildAPIKeyRuntimeErrorMessage(statusCode, responseBody, "API key temporary cooldown")
+		if statusCode == http.StatusForbidden && geminiIPBlocked(account, responseBody) {
+			until = now.Add(24 * time.Hour)
+			if previous := account.TempUnschedulableUntil; previous != nil && previous.After(until) {
+				until = *previous
+			}
+			reason = "Google API 403: API_KEY_IP_ADDRESS_BLOCKED"
+		}
 		if err := s.accountRepo.SetTempUnschedulable(ctx, account.ID, until, reason); err != nil {
 			slog.Warn("apikey_temp_unsched_set_failed", "account_id", account.ID, "status_code", statusCode, "error", err)
 			return
 		}
 		slog.Info("apikey_temp_unschedulable", "account_id", account.ID, "status_code", statusCode, "until", until)
 	}
+}
+
+// 只信任 Google 官方接口的结构化 IP 拒绝原因，不按错误文案扩大隔离范围。
+func geminiIPBlocked(account *Account, body []byte) bool {
+	if account.Type != AccountTypeAPIKey || !isGeminiOpenAIChatTarget(account, account.GetGeminiBaseURL("https://generativelanguage.googleapis.com")) {
+		return false
+	}
+	e := gjson.GetBytes(unwrapGoogleAPIError(body), "error")
+	if e.Get("status").String() != "PERMISSION_DENIED" || !e.Get("details").IsArray() {
+		return false
+	}
+	for _, detail := range e.Get("details").Array() {
+		if detail.Get("@type").String() == "type.googleapis.com/google.rpc.ErrorInfo" &&
+			detail.Get("reason").String() == "API_KEY_IP_ADDRESS_BLOCKED" && detail.Get("domain").String() == "googleapis.com" {
+			return true
+		}
+	}
+	return false
 }
 
 func isGLMTransientNetworkError(statusCode int, responseBody []byte) bool {

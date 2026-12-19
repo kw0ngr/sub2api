@@ -21,13 +21,29 @@ const (
 )
 
 var (
-	errGeminiHeaderTimeout = errors.New("Gemini timed out waiting for upstream response headers")
-	errGeminiWaitBudget    = errors.New("Gemini upstream response-header wait budget exhausted")
+	errGeminiHeaderTimeout      = errors.New("Gemini timed out waiting for upstream response headers")
+	errGeminiFirstOutputTimeout = errors.New("Gemini timed out waiting for first usable stream output")
+	errGeminiWaitBudget         = errors.New("Gemini upstream wait budget exhausted")
 )
 
 type geminiCancelBody struct {
 	io.ReadCloser
-	cancel context.CancelFunc
+	cancel              context.CancelFunc
+	firstOutputDeadline time.Time
+}
+
+// GeminiWaitBudgetExpired 在累计等待耗尽后终止调度，避免逐个选中未实际请求的账号。
+func GeminiWaitBudgetExpired(c *gin.Context) bool {
+	if c == nil {
+		return false
+	}
+	raw, _ := c.Get(geminiHeaderBudgetKey)
+	started, ok := raw.(time.Time)
+	if !ok {
+		return false
+	}
+	_, budget := geminiHeaderLimits(c)
+	return time.Since(started) >= budget
 }
 
 func (body *geminiCancelBody) Close() error {
@@ -35,9 +51,10 @@ func (body *geminiCancelBody) Close() error {
 	return body.ReadCloser.Close()
 }
 
-// The deadline ends at response headers, not at the end of a healthy SSE stream.
+// 收到响应头即停止本地计时，将剩余时限交给首帧检查，不限制健康流的总时长。
 func doGeminiWithHeaderTimeout(upstream HTTPUpstream, req *http.Request, proxy string, account *Account, timeout time.Duration) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
+	deadline := time.Now().Add(timeout)
 	var mu sync.Mutex
 	finished, timedOut := false, false
 	timer := time.AfterFunc(timeout, func() {
@@ -76,7 +93,7 @@ func doGeminiWithHeaderTimeout(upstream HTTPUpstream, req *http.Request, proxy s
 		cancel()
 		return resp, err
 	}
-	resp.Body = &geminiCancelBody{ReadCloser: resp.Body, cancel: cancel}
+	resp.Body = &geminiCancelBody{ReadCloser: resp.Body, cancel: cancel, firstOutputDeadline: deadline}
 	return resp, nil
 }
 

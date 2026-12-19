@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -146,7 +147,23 @@ func (s *OpenAIGatewayService) checkChatCompletionUpstream(
 	if stream && account != nil && account.Platform == PlatformGemini && isGemini4Model(upstreamModel) {
 		// 复用首个有效输出前的预读，不能先阻塞等待 8 KiB 或连接关闭。
 		var buf bytes.Buffer
-		if err := readGeminiStreamPrefix(ctx, resp, s.cfg, &buf); err != nil {
+		// 响应头、心跳和思考帧不能重置本次等待预算；看到有效输出后解除期限。
+		var timer *time.Timer
+		if body, ok := resp.Body.(*geminiCancelBody); ok && !body.firstOutputDeadline.IsZero() {
+			timer = time.AfterFunc(time.Until(body.firstOutputDeadline), body.cancel)
+		}
+		err := readGeminiStreamPrefix(ctx, resp, s.cfg, &buf)
+		expired := timer != nil && !timer.Stop()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if expired || err == context.DeadlineExceeded {
+			if GeminiWaitBudgetExpired(c) {
+				return s.handleOpenAIUpstreamTransportError(ctx, c, account, errGeminiWaitBudget, false, upstreamModel)
+			}
+			return s.handleOpenAIUpstreamTransportError(ctx, c, account, errGeminiFirstOutputTimeout, false, upstreamModel)
+		}
+		if err != nil {
 			return err
 		}
 		prefix = buf.Bytes()[:min(buf.Len(), openAICompatibleFakeRateLimitPeekBytes)]

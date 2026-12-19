@@ -75,8 +75,8 @@ func (s *OpenAIGatewayService) handleOpenAIUpstreamTransportError(ctx context.Co
 	if errors.Is(err, context.Canceled) {
 		return err
 	}
-	if account.Platform == PlatformGemini && (errors.Is(err, errGeminiHeaderTimeout) || errors.Is(err, errGeminiWaitBudget)) {
-		if errors.Is(err, errGeminiHeaderTimeout) {
+	if account.Platform == PlatformGemini && (errors.Is(err, errGeminiHeaderTimeout) || errors.Is(err, errGeminiFirstOutputTimeout) || errors.Is(err, errGeminiWaitBudget)) {
+		if !errors.Is(err, errGeminiWaitBudget) {
 			s.backoffGeminiTimeout(ctx, account, account.GetMappedModel(firstRequestedModel(requestedModel)))
 		}
 		return &UpstreamFailoverError{

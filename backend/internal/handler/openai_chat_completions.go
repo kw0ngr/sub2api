@@ -237,7 +237,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					return
 				}
 				cyberSafetyRetry := openAIFailoverIsCyberSafetyRetry(failoverErr)
-				effectiveMaxSwitches := openAIEffectiveFailoverMaxSwitches(maxAccountSwitches, failoverErr)
+				effectiveMaxSwitches, retrySame := openAIHTTPFailoverLimits(c, maxAccountSwitches, failoverErr)
 				// cyber_policy is request-specific rather than an account-health signal.
 				// Retrying another account is optional, but it must neither penalize the
 				// selected account nor fan out across the whole pool.
@@ -245,7 +245,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
 				}
 				// Pool mode: retry on the same account
-				if failoverErr.RetryableOnSameAccount && !failoverErr.GeminiEmptyOutput {
+				if retrySame {
 					retryLimit := account.GetPoolModeRetryCount()
 					if sameAccountRetryCount[account.ID] < retryLimit {
 						sameAccountRetryCount[account.ID]++

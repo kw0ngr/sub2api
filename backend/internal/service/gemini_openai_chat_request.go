@@ -11,6 +11,42 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+const GeminiEmptyReasonKey = "gemini_empty_reason"
+
+// 对没有任何有效输出的工具请求，改用 Google 原生思考参数重试。
+// 保留消息、签名、模型和工具约束；不覆盖调用者已有的扩展参数。
+func recoverGeminiToolRequest(body []byte, reason string) []byte {
+	if reason != "OTHER" && reason != "MALFORMED_RESPONSE" {
+		return body
+	}
+	model := gjson.GetBytes(body, "model").String()
+	if (model != "gemini-4-hydrogen" && model != "gemini-4-neon") ||
+		!gjson.GetBytes(body, "tools.0.function.name").Exists() || gjson.GetBytes(body, "extra_body").Exists() {
+		return body
+	}
+	effort := gjson.GetBytes(body, "reasoning_effort").String()
+	switch effort {
+	case "low", "medium", "high", "xhigh":
+	default:
+		return body
+	}
+	next, err := sjson.DeleteBytes(body, "reasoning_effort")
+	if err != nil {
+		return body
+	}
+	next, err = sjson.SetBytes(next, "extra_body.google.thinking_config.thinking_level", effort)
+	if err != nil {
+		return body
+	}
+	if !gjson.GetBytes(next, "tool_choice").Exists() {
+		next, err = sjson.SetBytes(next, "tool_choice", "auto")
+		if err != nil {
+			return body
+		}
+	}
+	return next
+}
+
 func isGeminiOpenAIChatTarget(account *Account, target string) bool {
 	if account == nil || account.Platform != PlatformGemini {
 		return false

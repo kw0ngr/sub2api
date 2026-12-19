@@ -48,6 +48,7 @@ type FailoverState struct {
 	LastFailoverErr       *service.UpstreamFailoverError
 	ForceCacheBilling     bool
 	hasBoundSession       bool
+	geminiEmptySeen       bool
 }
 
 // NewFailoverState 创建 failover 状态
@@ -77,8 +78,9 @@ func (s *FailoverState) HandleFailoverError(
 	}
 
 	retryLimit, switchLimit := maxSameAccountRetries, s.MaxSwitches
-	if failoverErr.GeminiEmptyOutput {
+	if failoverErr.GeminiEmptyOutput || s.geminiEmptySeen {
 		// 模型空产出不是账号故障，不封禁账号，也不在备用账号上重复重试。
+		s.geminiEmptySeen = true
 		switchLimit = min(switchLimit, 1)
 		retryLimit = 1
 		if s.SwitchCount > 0 || len(s.SameAccountRetryCount) > 0 {
@@ -100,7 +102,7 @@ func (s *FailoverState) HandleFailoverError(
 	}
 
 	// 同账号重试用尽，执行临时封禁
-	if failoverErr.RetryableOnSameAccount && !failoverErr.GeminiEmptyOutput {
+	if failoverErr.RetryableOnSameAccount && !s.geminiEmptySeen {
 		gatewayService.TempUnscheduleRetryableError(ctx, accountID, failoverErr)
 	}
 
@@ -140,7 +142,7 @@ func (s *FailoverState) HandleFailoverError(
 // 返回 FailoverExhausted 时，调用方应返回错误响应。
 // 返回 FailoverCanceled 时，调用方应直接 return。
 func (s *FailoverState) HandleSelectionExhausted(ctx context.Context) FailoverAction {
-	if s.LastFailoverErr != nil &&
+	if !s.geminiEmptySeen && s.LastFailoverErr != nil &&
 		s.LastFailoverErr.StatusCode == http.StatusServiceUnavailable &&
 		s.SwitchCount <= s.MaxSwitches {
 

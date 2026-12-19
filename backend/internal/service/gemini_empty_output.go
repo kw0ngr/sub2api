@@ -185,6 +185,7 @@ func (s *geminiOutputState) err() error {
 	s.log("gemini_empty_output", reason)
 	return &UpstreamFailoverError{
 		GeminiEmptyOutput:      true,
+		GeminiEmptyReason:      reason,
 		StatusCode:             http.StatusBadGateway,
 		ResponseBody:           []byte(`{"error":{"type":"upstream_error","message":"` + message + `"}}`),
 		RetryableOnSameAccount: true,

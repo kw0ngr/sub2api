@@ -671,9 +671,10 @@ type ForwardResult struct {
 
 // UpstreamFailoverError indicates an upstream error that should trigger account failover.
 type UpstreamFailoverError struct {
-	GeminiEmptyOutput      bool // 仅网关在提交前确认的模型空产出，不代表上游 HTTP 502。
-	LocalConcurrency       bool // local capacity failure; no upstream request was made
-	LocalTimeout           bool // gateway wait deadline; no upstream HTTP status was received
+	GeminiEmptyOutput      bool   // 仅网关在提交前确认的模型空产出，不代表上游 HTTP 502。
+	GeminiEmptyReason      string // 仅记录白名单结束原因，供当前请求选择恢复方式。
+	LocalConcurrency       bool   // local capacity failure; no upstream request was made
+	LocalTimeout           bool   // gateway wait deadline; no upstream HTTP status was received
 	StatusCode             int
 	ResponseBody           []byte      // 上游响应体，用于错误透传规则匹配
 	ResponseHeaders        http.Header // 上游响应头，用于透传 cf-ray/cf-mitigated/content-type 等诊断信息

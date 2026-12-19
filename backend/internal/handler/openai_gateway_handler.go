@@ -403,12 +403,12 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 					return
 				}
 				cyberSafetyRetry := openAIFailoverIsCyberSafetyRetry(failoverErr)
-				effectiveMaxSwitches := openAIEffectiveFailoverMaxSwitches(maxAccountSwitches, failoverErr)
+				effectiveMaxSwitches, retrySame := openAIHTTPFailoverLimits(c, maxAccountSwitches, failoverErr)
 				if !cyberSafetyRetry {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
 				}
 				// 池模式：同账号重试
-				if failoverErr.RetryableOnSameAccount && !failoverErr.GeminiEmptyOutput {
+				if retrySame {
 					retryLimit := account.GetPoolModeRetryCount()
 					if sameAccountRetryCount[account.ID] < retryLimit {
 						sameAccountRetryCount[account.ID]++
@@ -917,12 +917,12 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 					return
 				}
 				cyberSafetyRetry := openAIFailoverIsCyberSafetyRetry(failoverErr)
-				effectiveMaxSwitches := openAIEffectiveFailoverMaxSwitches(maxAccountSwitches, failoverErr)
+				effectiveMaxSwitches, retrySame := openAIHTTPFailoverLimits(c, maxAccountSwitches, failoverErr)
 				if !cyberSafetyRetry {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account.ID, false, nil)
 				}
 				// 池模式：同账号重试
-				if failoverErr.RetryableOnSameAccount && !failoverErr.GeminiEmptyOutput {
+				if retrySame {
 					retryLimit := account.GetPoolModeRetryCount()
 					if sameAccountRetryCount[account.ID] < retryLimit {
 						sameAccountRetryCount[account.ID]++
@@ -1989,8 +1989,11 @@ func openAIFailoverIsCyberSafetyRetry(failoverErr *service.UpstreamFailoverError
 func forwardWithGeminiEmptyRetry(ctx context.Context, c *gin.Context, account *service.Account, switches int, forward func() (*service.OpenAIForwardResult, error)) (*service.OpenAIForwardResult, error) {
 	result, err := forward()
 	var failure *service.UpstreamFailoverError
-	if err == nil || switches != 0 || !errors.As(err, &failure) || !failure.GeminiEmptyOutput ||
-		!failure.RetryableOnSameAccount || account.GetPoolModeRetryCount() == 0 || c.Writer.Written() {
+	if err == nil || !errors.As(err, &failure) || !failure.GeminiEmptyOutput {
+		return result, err
+	}
+	c.Set(service.GeminiEmptyReasonKey, failure.GeminiEmptyReason)
+	if switches != 0 || !failure.RetryableOnSameAccount || account.GetPoolModeRetryCount() == 0 || c.Writer.Written() {
 		return result, err
 	}
 	if !sleepWithContext(ctx, sameAccountRetryDelay) {
@@ -1998,6 +2001,18 @@ func forwardWithGeminiEmptyRetry(ctx context.Context, c *gin.Context, account *s
 	}
 	logger.FromContext(ctx).Warn("gemini_empty_same_account_retry", zap.Int64("account_id", account.ID))
 	return forward()
+}
+
+// 空响应后的 429、503 等不能重置本请求的换号上限，也不能再走普通池内重试。
+func openAIHTTPFailoverLimits(c *gin.Context, configured int, failure *service.UpstreamFailoverError) (int, bool) {
+	limit := openAIEffectiveFailoverMaxSwitches(configured, failure)
+	if failure.LocalTimeout && service.GeminiWaitBudgetExpired(c) {
+		return 0, false
+	}
+	if _, empty := c.Get(service.GeminiEmptyReasonKey); empty || failure.GeminiEmptyOutput {
+		return min(limit, 1), false
+	}
+	return limit, failure.RetryableOnSameAccount
 }
 
 // 网关合成的空产出错误只允许换号一次；真实 HTTP 502 和策略拦截仍不换号。

@@ -691,6 +691,9 @@ func (s *OpenAIGatewayService) buildUpstreamRequestOpenAICompatibleChatCompletio
 	body = s.restoreGeminiToolSignatures(ctx, c, account, body)
 	if isGeminiOpenAIChatTarget(account, targetURL) {
 		body = normalizeGeminiOpenAIChatRequest(body)
+		if c != nil {
+			body = recoverGeminiToolRequest(body, c.GetString(GeminiEmptyReasonKey))
+		}
 	}
 	body, err = normalizeStrictChatDeveloperRoles(account, targetURL, body)
 	if err != nil {
