@@ -379,7 +379,7 @@ func (s *BillingService) getFallbackPricing(model string) *ModelPricing {
 	}
 	modelLower := strings.ToLower(model)
 	switch modelID := lastSegment(normalizeModelNameForPricing(modelLower)); modelID {
-	case "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash":
+	case "gemini-helium", "gemini-4-helium", "gemini-4-neon", "gemini-4-argon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash":
 		p := currentProviderPricing(modelID)
 		return &ModelPricing{
 			InputPricePerToken: p.InputCostPerToken, CacheReadPricePerToken: p.CacheReadInputTokenCost, OutputPricePerToken: p.OutputCostPerToken,

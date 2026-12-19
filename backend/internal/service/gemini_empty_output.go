@@ -30,7 +30,7 @@ type geminiOutputState struct {
 
 func isGemini4Model(model string) bool {
 	id := strings.ToLower(lastSegment(strings.TrimSpace(model)))
-	return id == "gemini-4" || strings.HasPrefix(id, "gemini-4-") || strings.HasPrefix(id, "gemini-4.")
+	return isGeminiHelium(id) || id == "gemini-4" || strings.HasPrefix(id, "gemini-4-") || strings.HasPrefix(id, "gemini-4.")
 }
 
 // 返回 true 表示已出现有效产出或其他明确的结束语义，停止检查并原样转发。

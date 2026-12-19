@@ -3509,27 +3509,27 @@ func convertClaudeGenerationConfig(req map[string]any, model string) map[string]
 		out["topP"] = topP
 	}
 	modelID := lastSegment(strings.ToLower(model))
-	switch modelID {
-	case "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash":
-		// Preserve effort; Flash deprecates sampling, while Argon still accepts it.
-		if strings.HasPrefix(modelID, "gemini-3.") {
+	if supportsGeminiThinkingLevel(modelID) {
+		if strings.HasPrefix(modelID, "gemini-3.") || isGeminiHelium(modelID) {
 			delete(out, "temperature")
 			delete(out, "topP")
 		}
 		outputConfig, _ := req["output_config"].(map[string]any)
 		effort, _ := outputConfig["effort"].(string)
-		effort = strings.ToLower(strings.TrimSpace(effort))
-		switch effort {
-		case "max", "xhigh", "x-high", "ultra":
-			effort = "high"
-			if modelID == "gemini-4-hydrogen" || modelID == "gemini-4-neon" {
-				effort = "xhigh"
+		effort = normalizeGeminiThinkingLevel(modelID, strings.ToLower(strings.TrimSpace(effort)))
+		if effort == "" && isGeminiHelium(modelID) {
+			thinking, _ := req["thinking"].(map[string]any)
+			if thinking["type"] == "disabled" {
+				effort = "minimal"
 			}
-		case "low", "medium", "high":
-		default:
-			effort = ""
 		}
-		if effort != "" {
+		switch effort {
+		case "minimal":
+			if !isGeminiHelium(modelID) {
+				break
+			}
+			fallthrough
+		case "low", "medium", "high", "xhigh":
 			out["thinkingConfig"] = map[string]any{"thinkingLevel": effort}
 		}
 	}

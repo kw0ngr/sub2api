@@ -19,12 +19,18 @@ import (
 )
 
 func TestGemini4EmptyOutputFailover(t *testing.T) {
+	for _, model := range []string{"gemini-4-argon", "gemini-helium", "gemini-4-helium"} {
+		t.Run(model, func(t *testing.T) { testGeminiEmptyOutputFailover(t, model) })
+	}
+}
+
+func testGeminiEmptyOutputFailover(t *testing.T, model string) {
 	for _, path := range []string{"/v1beta/models/client:generateContent", "/v1/messages", "/v1/chat/completions", "/v1/responses"} {
 		for _, stream := range []bool{false, true} {
 			for _, reason := range []string{"STOP", "MALFORMED_RESPONSE", "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS"} {
 				t.Run(fmt.Sprintf("%s/%t/%s", path, stream, reason), func(t *testing.T) {
 					account := &Account{ID: 1, Platform: PlatformGemini, Type: AccountTypeAPIKey, Credentials: map[string]any{
-						"api_key": "test", "model_mapping": map[string]any{"client": "gemini-4-argon"},
+						"api_key": "test", "model_mapping": map[string]any{"client": model},
 					}}
 					chat := path == "/v1/chat/completions" || path == "/v1/responses"
 					payload := `{"candidates":[{"content":{"role":"model","parts":[{"text":"","thoughtSignature":"sig"}]},"finishReason":"` + reason + `"}],"usageMetadata":{"thoughtsTokenCount":12,"candidatesTokenCount":0}}`

@@ -18,6 +18,8 @@ type ModelsListResponse struct {
 func DefaultModels() []Model {
 	methods := []string{"generateContent", "streamGenerateContent"}
 	return []Model{
+		{Name: "models/gemini-helium", DisplayName: "Gemini Helium", SupportedGenerationMethods: methods},
+		{Name: "models/gemini-4-helium", DisplayName: "Gemini 4 Helium", SupportedGenerationMethods: methods},
 		{Name: "models/gemini-4-neon", DisplayName: "Gemini 4 Neon", SupportedGenerationMethods: methods},
 		{Name: "models/gemini-4-hydrogen", DisplayName: "Gemini 4 Hydrogen", SupportedGenerationMethods: methods},
 		{Name: "models/gemini-4-carbon", DisplayName: "Gemini 4 Carbon", SupportedGenerationMethods: methods},

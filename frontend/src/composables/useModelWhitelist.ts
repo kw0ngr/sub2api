@@ -58,6 +58,8 @@ export const claudeModels = [
 
 // Google Gemini
 const geminiModels = [
+  'gemini-helium',
+  'gemini-4-helium',
   'gemini-4-neon',
   'gemini-4-hydrogen',
   'gemini-4-carbon',
@@ -354,6 +356,8 @@ const openaiPresetMappings = [
 ]
 
 const geminiPresetMappings = [
+  { label: 'Helium', from: 'gemini-helium', to: 'gemini-helium', color: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400' },
+  { label: '4 Helium', from: 'gemini-4-helium', to: 'gemini-helium', color: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400' },
   { label: '4 Neon', from: 'gemini-4-neon', to: 'gemini-4-neon', color: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400' },
   { label: '4 Hydrogen', from: 'gemini-4-hydrogen', to: 'gemini-4-hydrogen', color: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400' },
   { label: '4 Carbon', from: 'gemini-4-carbon', to: 'gemini-4-carbon', color: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400' },

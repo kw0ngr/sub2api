@@ -73,7 +73,8 @@ func normalizeGeminiOpenAIChatRequest(body []byte) []byte {
 	}
 
 	model := strings.ToLower(lastSegment(gjson.GetBytes(body, "model").String()))
-	if !strings.HasPrefix(model, "gemini-3") && !strings.HasPrefix(model, "gemini-4") {
+	// Helium 两个 ID 都只回传真实签名。
+	if isGeminiHelium(model) || (!strings.HasPrefix(model, "gemini-3") && !strings.HasPrefix(model, "gemini-4")) {
 		return body
 	}
 	fallbacks := 0

@@ -23,7 +23,7 @@ func TestGeminiResponsesProtocolRoutingAndEffort(t *testing.T) {
 	for _, platform := range []string{PlatformAnthropic, PlatformGLM, PlatformAntigravity} {
 		require.False(t, IsOpenAIResponsesCompatiblePlatform(platform))
 	}
-	for _, tc := range []struct{ model, want string }{{"gemini-4-argon", "high"}, {"gemini-4-carbon", "high"}, {"gemini-4-hydrogen", "xhigh"}, {"gemini-4-neon", "xhigh"}} {
+	for _, tc := range []struct{ model, want string }{{"gemini-4-argon", "high"}, {"gemini-4-carbon", "high"}, {"gemini-4-hydrogen", "xhigh"}, {"gemini-4-neon", "xhigh"}, {"gemini-helium", "xhigh"}, {"gemini-4-helium", "xhigh"}} {
 		gin.SetMode(gin.TestMode)
 		body := []byte(fmt.Sprintf(`{"model":"%s","input":"hi","reasoning":{"effort":"max"}}`, tc.model))
 		recorder := httptest.NewRecorder()
@@ -44,7 +44,7 @@ func TestGeminiResponsesProtocolRoutingAndEffort(t *testing.T) {
 }
 
 func TestGeminiNewModelsChatEffortUsesMappedModel(t *testing.T) {
-	for _, tc := range []struct{ model, want string }{{"gemini-4-carbon", "high"}, {"gemini-4-hydrogen", "xhigh"}, {"gemini-4-neon", "xhigh"}} {
+	for _, tc := range []struct{ model, want string }{{"gemini-4-carbon", "high"}, {"gemini-4-hydrogen", "xhigh"}, {"gemini-4-neon", "xhigh"}, {"gemini-helium", "xhigh"}, {"gemini-4-helium", "xhigh"}} {
 		body := []byte(`{"model":"client-model","messages":[{"role":"user","content":"hi"}],"reasoning_effort":"max","stream":false}`)
 		recorder := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(recorder)

@@ -80,7 +80,10 @@ describe('useModelWhitelist', () => {
   it('gemini 模型列表优先暴露最新稳定模型并移除已下架模型', () => {
     const models = getModelsByPlatform('gemini')
 
-    expect(models.slice(0, 9)).toEqual([
+    expect(new Set(models).size).toBe(models.length)
+    expect(models.slice(0, 11)).toEqual([
+      'gemini-helium',
+      'gemini-4-helium',
       'gemini-4-neon',
       'gemini-4-hydrogen',
       'gemini-4-carbon',
@@ -98,9 +101,11 @@ describe('useModelWhitelist', () => {
     expect(models.indexOf('gemini-nano-banana-2.1')).toBeLessThan(models.indexOf('gemini-2.5-flash'))
   })
 
-  it('gemini 预设映射包含最新 Flash 与 Flash Lite', () => {
+  it('gemini 预设映射包含 Helium、Flash 与 Flash Lite', () => {
     const presets = getPresetMappingsByPlatform('gemini')
 
+    expect(presets).toContainEqual(expect.objectContaining({ from: 'gemini-helium', to: 'gemini-helium' }))
+    expect(presets).toContainEqual(expect.objectContaining({ from: 'gemini-4-helium', to: 'gemini-helium' }))
     expect(presets).toContainEqual(expect.objectContaining({ from: 'gemini-4-neon', to: 'gemini-4-neon' }))
     expect(presets).toContainEqual(expect.objectContaining({ from: 'gemini-4-hydrogen', to: 'gemini-4-hydrogen' }))
     expect(presets).toContainEqual(expect.objectContaining({ from: 'gemini-4-carbon', to: 'gemini-4-carbon' }))

@@ -28,6 +28,11 @@ var (
 		LiteLLMProvider: "gemini", Mode: "chat", SupportsPromptCaching: true, SupportsServiceTier: true,
 	}
 	currentProviderStaticPricing = map[string]*LiteLLMModelPricing{
+		"gemini-helium": {
+			InputCostPerToken: 1.5e-6, CacheReadInputTokenCost: .075e-6, OutputCostPerToken: 7.5e-6,
+			InputCostPerTokenPriority: 2.7e-6, CacheReadInputTokenCostPriority: .135e-6, OutputCostPerTokenPriority: 13.5e-6,
+			LiteLLMProvider: "gemini", Mode: "chat", SupportsPromptCaching: true, SupportsServiceTier: true,
+		},
 		"gemini-4-neon": {
 			InputCostPerToken: 3e-6, CacheReadInputTokenCost: .15e-6, OutputCostPerToken: 15e-6,
 			InputCostPerTokenPriority: 5.4e-6, CacheReadInputTokenCostPriority: .27e-6, OutputCostPerTokenPriority: 27e-6,
@@ -748,6 +753,8 @@ func (s *PricingService) GetIdentifiedModelPricing(modelName string) *LiteLLMMod
 func currentProviderPricing(model string) *LiteLLMModelPricing {
 	model = lastSegment(normalizeModelNameForPricing(strings.ToLower(strings.TrimSpace(model))))
 	switch model {
+	case "gemini-4-helium":
+		return currentProviderStaticPricing["gemini-helium"]
 	case "gemini-4-carbon", "gemini-4-argon":
 		return geminiArgonPricing(time.Now())
 	case "gemini-3.6-flash", "gemini-3.8-flash":
@@ -842,11 +849,10 @@ func normalizeModelNameForPricing(model string) string {
 }
 
 func normalizeGeminiThinkingTierAlias(model string) string {
-	for _, base := range []string{"gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.6-flash", "gemini-3.7-flash", "gemini-3.8-flash"} {
-		for _, tier := range []string{"-xhigh", "-high", "-low", "-medium", "-tiered"} {
-			if model == base+tier {
-				return base
-			}
+	for _, tier := range []string{"-xhigh", "-high", "-low", "-medium", "-tiered", "-minimal"} {
+		base, ok := strings.CutSuffix(model, tier)
+		if ok && supportsGeminiThinkingLevel(base) && (tier != "-minimal" || isGeminiHelium(base)) {
+			return base
 		}
 	}
 	return model
