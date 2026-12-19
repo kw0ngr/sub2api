@@ -15,6 +15,7 @@ import (
 	mathrand "math/rand"
 	"net/http"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -477,6 +478,55 @@ func (s *GeminiMessagesCompatService) HasAntigravityAccounts(ctx context.Context
 		return false, err
 	}
 	return len(accounts) > 0, nil
+}
+
+// DeclaredModelIDs 仅在所有 Gemini 账号都声明映射时返回可调度模型的并集。
+// 任一账号未限制模型时仍需查询上游，避免返回不完整的目录。
+func (s *GeminiMessagesCompatService) DeclaredModelIDs(ctx context.Context, groupID *int64) ([]string, error) {
+	accounts, err := s.listSchedulableAccountsOnce(ctx, groupID, PlatformGemini, false)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]struct{})
+	hasGemini := false
+	for i := range accounts {
+		a := &accounts[i]
+		if !shouldIncludeMixedSchedulingAccount(PlatformGemini, a) {
+			continue
+		}
+		mapping := a.GetModelMapping()
+		if a.Platform == PlatformGemini {
+			if len(mapping) == 0 {
+				return nil, nil
+			}
+			hasGemini = true
+		}
+		for id := range mapping {
+			if a.Platform == PlatformGemini || isAntigravityGeminiModel(id) {
+				seen[id] = struct{}{}
+			}
+		}
+	}
+	if !hasGemini {
+		return nil, nil
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids, nil
+}
+
+// DeclaredModelsCover 按推理路由的通配符及别名规则匹配模型详情。
+func DeclaredModelsCover(declared []string, model string) bool {
+	normalized := normalizeRequestedModelForLookup(PlatformGemini, model)
+	for _, pattern := range declared {
+		if matchWildcard(pattern, model) || matchWildcard(pattern, normalized) {
+			return true
+		}
+	}
+	return false
 }
 
 // SelectAccountForAIStudioEndpoints selects an account that is likely to succeed against

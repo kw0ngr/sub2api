@@ -51,6 +51,15 @@ func (h *GatewayHandler) GeminiV1BetaListModels(c *gin.Context) {
 		return
 	}
 
+	if declared, err := h.geminiCompatService.DeclaredModelIDs(c.Request.Context(), apiKey.GroupID); err == nil && len(declared) > 0 {
+		models := make([]gemini.Model, 0, len(declared))
+		for _, id := range declared {
+			models = append(models, gemini.FallbackModel(id))
+		}
+		c.JSON(http.StatusOK, gemini.ModelsListResponse{Models: models})
+		return
+	}
+
 	account, err := h.geminiCompatService.SelectAccountForAIStudioEndpoints(c.Request.Context(), apiKey.GroupID)
 	if err != nil {
 		// 没有 gemini 账户，检查是否有 antigravity 账户可用
@@ -100,6 +109,15 @@ func (h *GatewayHandler) GeminiV1BetaGetModel(c *gin.Context) {
 	// 强制 antigravity 模式：返回 antigravity 模型信息
 	if forcePlatform == service.PlatformAntigravity {
 		c.JSON(http.StatusOK, antigravity.FallbackGeminiModel(modelName))
+		return
+	}
+
+	if declared, err := h.geminiCompatService.DeclaredModelIDs(c.Request.Context(), apiKey.GroupID); err == nil && len(declared) > 0 {
+		if !service.DeclaredModelsCover(declared, modelName) {
+			googleError(c, http.StatusNotFound, "models/"+modelName+" is not found")
+			return
+		}
+		c.JSON(http.StatusOK, gemini.FallbackModel(modelName))
 		return
 	}
 
