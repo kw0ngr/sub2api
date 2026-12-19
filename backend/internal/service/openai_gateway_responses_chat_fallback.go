@@ -226,6 +226,8 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 		proxyURL = account.Proxy.URL()
 	}
 	setOpsUpstreamRequestBody(c, chatBody)
+	upstreamReq, releaseDrain := bindOpenAIStreamDrain(ctx, c, account, upstreamReq, clientStream)
+	defer releaseDrain()
 	resp, err := s.doOpenAICompatibleUpstream(c, upstreamReq, proxyURL, account)
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false, upstreamModel)
@@ -249,7 +251,8 @@ func (s *OpenAIGatewayService) forwardResponsesViaRawChatCompletions(
 	}
 
 	if clientStream {
-		return s.streamChatCompletionsAsResponses(c, account, resp, originalModel, customTools, toolSearch, namespaceTools, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		result, streamErr := s.streamChatCompletionsAsResponses(c, account, resp, originalModel, customTools, toolSearch, namespaceTools, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		return result, finishOpenAIBridgeDrain(c, result, streamErr)
 	}
 	return s.bufferChatCompletionsAsResponses(c, account, resp, originalModel, customTools, toolSearch, namespaceTools, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 }
@@ -331,7 +334,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsResponses(
 				continue
 			}
 			if _, err := fmt.Fprint(c.Writer, sse); err != nil {
-				clientDisconnected = true
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 				logger.L().Debug("openai responses chat fallback: client disconnected, continuing to drain upstream for billing",
 					zap.Error(err),
 					zap.String("request_id", requestID),

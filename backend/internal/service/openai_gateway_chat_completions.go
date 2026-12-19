@@ -254,6 +254,8 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	if account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
+	upstreamReq, releaseDrain := bindOpenAIStreamDrain(ctx, c, account, upstreamReq, clientStream)
+	defer releaseDrain()
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false, upstreamModel)
@@ -269,6 +271,9 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 			return nil, err
 		}
 
+		if fail := s.codexPromoFailover(ctx, c, account, resp.StatusCode, respBody); fail != nil {
+			return nil, fail
+		}
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 		upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
 		if s.shouldFailoverOpenAIUpstreamResponseForAccount(account, resp.StatusCode, upstreamMsg, respBody, upstreamModel) {
@@ -307,6 +312,7 @@ func (s *OpenAIGatewayService) ForwardAsChatCompletions(
 	var handleErr error
 	if clientStream {
 		result, handleErr = s.handleChatStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
+		handleErr = finishOpenAIBridgeDrain(c, result, handleErr)
 	} else {
 		result, handleErr = s.handleChatBufferedStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
 	}
@@ -591,7 +597,9 @@ func (s *OpenAIGatewayService) forwardOpenAICompatibleChatCompletions(
 		}
 		setOpsUpstreamRequestBody(c, chatBody)
 		upstreamStart := time.Now()
-		resp, err = s.doOpenAICompatibleUpstream(c, upstreamReq, proxyURL, account)
+		boundReq, releaseDrain := bindOpenAIStreamDrain(ctx, c, account, upstreamReq, chatReq != nil && chatReq.Stream)
+		defer releaseDrain()
+		resp, err = s.doOpenAICompatibleUpstream(c, boundReq, proxyURL, account)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false, upstreamModel)
@@ -600,6 +608,9 @@ func (s *OpenAIGatewayService) forwardOpenAICompatibleChatCompletions(
 			respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 			_ = resp.Body.Close()
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
+			if fail := s.codexPromoFailover(ctx, c, account, resp.StatusCode, respBody); fail != nil {
+				return nil, fail
+			}
 			return s.handleChatCompletionsErrorResponseOrFailover(ctx, c, account, upstreamModel, resp, respBody)
 		}
 	}
@@ -1224,7 +1235,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 					continue
 				}
 				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
-					clientDisconnected = true
+					markOpenAIClientDisconnected(c, &clientDisconnected)
 					logger.L().Info("openai chat_completions stream: client disconnected, continuing to drain upstream for billing",
 						zap.String("request_id", requestID),
 					)
@@ -1433,7 +1444,7 @@ func (s *OpenAIGatewayService) handleChatStreamingResponse(
 				logger.L().Info("openai chat_completions stream: client disconnected during keepalive",
 					zap.String("request_id", requestID),
 				)
-				clientDisconnected = true
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 				continue
 			}
 			c.Writer.Flush()

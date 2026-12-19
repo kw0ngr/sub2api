@@ -1835,7 +1835,7 @@ func isSchedulableOpenAICompatibleAccountForPlatform(account *Account, platform 
 }
 
 func isSchedulableOpenAICompatibleAccountForRequest(ctx context.Context, account *Account, platform string, requestedModel string) bool {
-	if !isSchedulableOpenAICompatibleAccountForPlatform(account, platform) {
+	if !isSchedulableOpenAICompatibleAccountForPlatform(account, platform) || codexBYOKUnavailable(ctx, account) {
 		return false
 	}
 	return account.IsSchedulableForModelWithContext(ctx, requestedModel)
@@ -2873,10 +2873,12 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		}
 
 		// Send request
+		upstreamReq, releaseDrain := bindOpenAIStreamDrain(ctx, c, account, upstreamReq, reqStream)
 		upstreamStart := time.Now()
 		resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 		SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
 		if err != nil {
+			releaseDrain()
 			return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false, upstreamModel)
 		}
 
@@ -2884,6 +2886,10 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 		if resp.StatusCode >= 400 {
 			respBody := s.readUpstreamErrorBody(resp)
 			_ = resp.Body.Close()
+			releaseDrain()
+			if reqStream && account.Platform == PlatformOpenAI && ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			resp.Body = io.NopCloser(bytes.NewReader(respBody))
 			if err := s.redactOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody); err != nil {
 				return nil, err
@@ -2891,6 +2897,9 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 
 			upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
 			upstreamMsg = sanitizeUpstreamErrorMessage(upstreamMsg)
+			if fail := s.codexPromoFailover(ctx, c, account, resp.StatusCode, respBody); fail != nil {
+				return nil, fail
+			}
 			upstreamCode := extractUpstreamErrorCode(respBody)
 			invalidEncryptedContent := upstreamCode == "invalid_encrypted_content" ||
 				(upstreamCode == "thinking_signature_invalid" &&
@@ -2996,6 +3005,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			}
 			return s.handleErrorResponse(ctx, resp, c, account, body, upstreamModel)
 		}
+		defer releaseDrain()
 		defer func() { _ = resp.Body.Close() }()
 
 		// Handle normal response
@@ -3044,6 +3054,7 @@ func (s *OpenAIGatewayService) Forward(ctx context.Context, c *gin.Context, acco
 			ReasoningEffort:               reasoningEffort,
 			Stream:                        reqStream,
 			OpenAIWSMode:                  false,
+			ClientDisconnect:              OpenAIClientDisconnected(c),
 			Duration:                      time.Since(startTime),
 			FirstTokenMs:                  firstTokenMs,
 		}, nil
@@ -3181,6 +3192,8 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		c.Set("openai_passthrough", true)
 	}
 
+	upstreamReq, releaseDrain := bindOpenAIStreamDrain(ctx, c, account, upstreamReq, reqStream)
+	defer releaseDrain()
 	upstreamStart := time.Now()
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 	SetOpsLatencyMs(c, OpsUpstreamLatencyMsKey, time.Since(upstreamStart).Milliseconds())
@@ -3240,6 +3253,7 @@ func (s *OpenAIGatewayService) forwardOpenAIPassthrough(
 		ReasoningEffort:               reasoningEffort,
 		Stream:                        reqStream,
 		OpenAIWSMode:                  false,
+		ClientDisconnect:              OpenAIClientDisconnected(c),
 		Duration:                      time.Since(startTime),
 		FirstTokenMs:                  firstTokenMs,
 	}, nil
@@ -3482,6 +3496,9 @@ func (s *OpenAIGatewayService) handleErrorResponsePassthrough(
 	body := s.readUpstreamErrorBody(resp)
 	if err := s.redactOpenAICyberPolicyResponse(c, account, resp.StatusCode, body); err != nil {
 		return err
+	}
+	if fail := s.codexPromoFailover(ctx, c, account, resp.StatusCode, body); fail != nil {
+		return fail
 	}
 
 	upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(body))
@@ -4248,8 +4265,7 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 	writePendingLines := func() bool {
 		for _, pending := range pendingLines {
 			if _, err := fmt.Fprintln(w, pending); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 				return false
 			}
 		}
@@ -4288,6 +4304,9 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 			if eventType == "response.failed" || eventType == "error" || eventType == "" {
 				if err := s.redactOpenAICyberPolicyResponse(c, account, resp.StatusCode, dataBytes); err != nil {
 					return &openaiStreamingResultPassthrough{usage: usage, firstTokenMs: firstTokenMs}, err
+				}
+				if fail := s.codexPromoFailover(ctx, c, account, http.StatusBadRequest, dataBytes); fail != nil {
+					return nil, fail
 				}
 			}
 			if eventType == "error" && !openAIStreamClientOutputStarted(c, clientOutputStarted) {
@@ -4345,13 +4364,15 @@ func (s *OpenAIGatewayService) handleStreamingResponsePassthrough(
 				}
 			}
 			if _, err := fmt.Fprintln(w, line); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "[OpenAI passthrough] Client disconnected during streaming, continue draining upstream for usage: account=%d", account.ID)
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 			} else {
 				clientOutputStarted = true
 				flusher.Flush()
 			}
 		}
+	}
+	if OpenAIClientDisconnected(c) && !sawTerminalEvent && !sawDone {
+		return &openaiStreamingResultPassthrough{usage: usage, firstTokenMs: firstTokenMs}, openAIDrainResultError(usage)
 	}
 	if err := scanner.Err(); err != nil {
 		if sawTerminalEvent && !sawFailedEvent {
@@ -5143,6 +5164,9 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 	}
 	finalizeStream := func() (*openaiStreamingResult, error) {
 		if !sawTerminalEvent {
+			if OpenAIClientDisconnected(c) {
+				return resultWithUsage(), openAIDrainResultError(usage)
+			}
 			if !openAIStreamClientOutputStarted(c, clientOutputStarted) {
 				return resultWithUsage(), s.newOpenAIStreamFailoverError(
 					c,
@@ -5165,8 +5189,7 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 		if !clientDisconnected {
 			hadBufferedData := bufferedWriter.Buffered() > 0
 			if err := flushBuffered(); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "Client disconnected during final flush, returning collected usage")
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 			} else if hadBufferedData {
 				clientOutputStarted = true
 				lastDownstreamWriteAt = time.Now()
@@ -5180,6 +5203,9 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 	handleScanErr := func(scanErr error) (*openaiStreamingResult, error, bool) {
 		if scanErr == nil {
 			return nil, nil, false
+		}
+		if OpenAIClientDisconnected(c) && !sawTerminalEvent {
+			return resultWithUsage(), openAIDrainResultError(usage), true
 		}
 		if sawTerminalEvent && !sawFailedEvent {
 			s.clearOpenAIStreamDisconnect(account)
@@ -5243,6 +5269,10 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 			if eventType == "response.failed" || eventType == "error" || eventType == "" {
 				if err := s.redactOpenAICyberPolicyResponse(c, account, resp.StatusCode, dataBytes); err != nil {
 					streamFailoverErr = err
+					return
+				}
+				if fail := s.codexPromoFailover(ctx, c, account, http.StatusBadRequest, dataBytes); fail != nil {
+					streamFailoverErr = fail
 					return
 				}
 			}
@@ -5323,15 +5353,12 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 					shouldFlush = true
 				}
 				if _, err := bufferedWriter.WriteString(line); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
+					markOpenAIClientDisconnected(c, &clientDisconnected)
 				} else if _, err := bufferedWriter.WriteString("\n"); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
+					markOpenAIClientDisconnected(c, &clientDisconnected)
 				} else if shouldFlush {
 					if err := flushBuffered(); err != nil {
-						clientDisconnected = true
-						logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming flush, continuing to drain upstream for billing")
+						markOpenAIClientDisconnected(c, &clientDisconnected)
 					} else {
 						clientOutputStarted = true
 						lastDownstreamWriteAt = time.Now()
@@ -5351,15 +5378,12 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 		// Forward non-data lines as-is
 		if !clientDisconnected {
 			if _, err := bufferedWriter.WriteString(line); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 			} else if _, err := bufferedWriter.WriteString("\n"); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 			} else if queueDrained && clientOutputStarted {
 				if err := flushBuffered(); err != nil {
-					clientDisconnected = true
-					logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming flush, continuing to drain upstream for billing")
+					markOpenAIClientDisconnected(c, &clientDisconnected)
 				} else {
 					clientOutputStarted = true
 					lastDownstreamWriteAt = time.Now()
@@ -5443,6 +5467,9 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 			if time.Since(lastRead) < streamInterval {
 				continue
 			}
+			if OpenAIClientDisconnected(c) {
+				return resultWithUsage(), openAIDrainResultError(usage)
+			}
 			if clientDisconnected {
 				return resultWithUsage(), fmt.Errorf("stream usage incomplete after timeout")
 			}
@@ -5462,13 +5489,11 @@ func (s *OpenAIGatewayService) handleStreamingResponse(ctx context.Context, resp
 				continue
 			}
 			if _, err := bufferedWriter.WriteString(":\n\n"); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "Client disconnected during streaming, continuing to drain upstream for billing")
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 				continue
 			}
 			if err := flushBuffered(); err != nil {
-				clientDisconnected = true
-				logger.LegacyPrintf("service.openai_gateway", "Client disconnected during keepalive flush, continuing to drain upstream for billing")
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 			} else {
 				lastDownstreamWriteAt = time.Now()
 			}

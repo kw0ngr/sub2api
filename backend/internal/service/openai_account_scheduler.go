@@ -826,6 +826,9 @@ func openAICompactSupportTier(account *Account) int {
 }
 
 func (s *defaultOpenAIAccountScheduler) isAccountRequestCompatible(ctx context.Context, account *Account, req OpenAIAccountScheduleRequest) bool {
+	if codexBYOKUnavailable(ctx, account) {
+		return false
+	}
 	if req.RequiredCapability != "" && !account.SupportsOpenAIEndpointCapability(req.RequiredCapability) {
 		return false
 	}

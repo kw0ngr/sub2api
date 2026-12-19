@@ -69,7 +69,13 @@ func (s *OpenAIGatewayService) failoverOpenAIUpstreamHTTPError(
 	upstreamMsg string,
 	upstreamModel string,
 ) *UpstreamFailoverError {
-	if resp == nil || account == nil || !s.shouldFailoverOpenAIUpstreamResponseForAccount(account, resp.StatusCode, upstreamMsg, respBody, upstreamModel) {
+	if resp == nil || account == nil {
+		return nil
+	}
+	if fail := s.codexPromoFailover(ctx, c, account, resp.StatusCode, respBody); fail != nil {
+		return fail
+	}
+	if !s.shouldFailoverOpenAIUpstreamResponseForAccount(account, resp.StatusCode, upstreamMsg, respBody, upstreamModel) {
 		return nil
 	}
 	upstreamDetail := ""

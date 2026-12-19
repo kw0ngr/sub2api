@@ -211,7 +211,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 		return
 	}
 	reqLog = reqLog.With(zap.String("model", reqModel), zap.Bool("stream", reqStream))
-	requestCtx := c.Request.Context()
+	requestCtx := service.WithOpenAICodexClient(c.Request.Context(), c)
 	if service.IsImageGenerationIntent("/v1/responses", reqModel, body) {
 		requestCtx = service.WithOpenAIImageGenerationIntent(requestCtx)
 	}
@@ -392,7 +392,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 			if c.GetBool(service.OpsOpenAICyberRedactedKey) {
 				return
 			}
-			if abortCanceledGatewayRequest(c) {
+			if abortCanceledGatewayRequest(c) || service.OpenAIClientDisconnected(c) {
 				reqLog.Info("openai.client_canceled", zap.Int64("account_id", account.ID))
 				return
 			}
@@ -808,7 +808,7 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		}
 		reqLog.Debug("openai_messages.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForPlatform(
-			c.Request.Context(),
+			service.WithOpenAICodexClient(c.Request.Context(), c),
 			gatewayPlatform,
 			apiKey.GroupID,
 			"", // no previous_response_id
@@ -905,6 +905,9 @@ func (h *OpenAIGatewayHandler) Messages(c *gin.Context) {
 		}
 		if err != nil && (result == nil || result.ImageCount <= 0) {
 			if c.GetBool(service.OpsOpenAICyberRedactedKey) {
+				return
+			}
+			if service.OpenAIClientDisconnected(c) || (account.Platform == service.PlatformOpenAI && abortCanceledGatewayRequest(c)) {
 				return
 			}
 			var failoverErr *service.UpstreamFailoverError

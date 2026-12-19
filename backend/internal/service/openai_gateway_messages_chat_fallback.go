@@ -109,6 +109,8 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 		proxyURL = account.Proxy.URL()
 	}
 	setOpsUpstreamRequestBody(c, chatBody)
+	upstreamReq, releaseDrain := bindOpenAIStreamDrain(ctx, c, account, upstreamReq, clientStream)
+	defer releaseDrain()
 	resp, err := s.doOpenAICompatibleUpstream(c, upstreamReq, proxyURL, account)
 	if err != nil {
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false, upstreamModel)
@@ -131,7 +133,8 @@ func (s *OpenAIGatewayService) forwardAnthropicViaRawChatCompletions(
 	}
 
 	if clientStream {
-		return s.streamChatCompletionsAsAnthropic(c, account, resp, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		result, streamErr := s.streamChatCompletionsAsAnthropic(c, account, resp, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
+		return result, finishOpenAIBridgeDrain(c, result, streamErr)
 	}
 	return s.bufferChatCompletionsAsAnthropic(c, account, resp, originalModel, billingModel, upstreamModel, reasoningEffort, serviceTier, startTime)
 }
@@ -206,7 +209,7 @@ func (s *OpenAIGatewayService) streamChatCompletionsAsAnthropic(
 				}
 				writeStreamHeaders()
 				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
-					clientDisconnected = true
+					markOpenAIClientDisconnected(c, &clientDisconnected)
 					break
 				}
 			}

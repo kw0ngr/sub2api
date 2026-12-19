@@ -129,7 +129,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 	for {
 		reqLog.Debug("openai_chat_completions.account_selecting", zap.Int("excluded_account_count", len(failedAccountIDs)))
 		selection, scheduleDecision, err := h.gatewayService.SelectAccountWithSchedulerForPlatform(
-			c.Request.Context(),
+			service.WithOpenAICodexClient(c.Request.Context(), c),
 			gatewayPlatform,
 			apiKey.GroupID,
 			"",
@@ -226,7 +226,7 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 			if c.GetBool(service.OpsOpenAICyberRedactedKey) {
 				return
 			}
-			if abortCanceledGatewayRequest(c) {
+			if abortCanceledGatewayRequest(c) || service.OpenAIClientDisconnected(c) {
 				reqLog.Info("openai_chat_completions.client_canceled", zap.Int64("account_id", account.ID))
 				return
 			}

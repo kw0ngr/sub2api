@@ -298,6 +298,8 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	if account.Proxy != nil {
 		proxyURL = account.Proxy.URL()
 	}
+	upstreamReq, releaseDrain := bindOpenAIStreamDrain(ctx, c, account, upstreamReq, clientStream)
+	defer releaseDrain()
 	resp, err := s.httpUpstream.Do(upstreamReq, proxyURL, account.ID, account.Concurrency)
 	if err != nil {
 		safeErr := sanitizeUpstreamErrorMessage(err.Error())
@@ -322,6 +324,9 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 		if err := s.redactOpenAICyberPolicyResponse(c, account, resp.StatusCode, respBody); err != nil {
 			return nil, err
+		}
+		if fail := s.codexPromoFailover(ctx, c, account, resp.StatusCode, respBody); fail != nil {
+			return nil, fail
 		}
 
 		upstreamMsg := strings.TrimSpace(extractUpstreamErrorMessage(respBody))
@@ -383,6 +388,7 @@ func (s *OpenAIGatewayService) ForwardAsAnthropic(
 	var handleErr error
 	if clientStream {
 		result, handleErr = s.handleAnthropicStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
+		handleErr = finishOpenAIBridgeDrain(c, result, handleErr)
 	} else {
 		// Client wants JSON: buffer the streaming response and assemble a JSON reply.
 		result, handleErr = s.handleAnthropicBufferedStreamingResponse(resp, c, account, originalModel, billingModel, upstreamModel, startTime)
@@ -657,7 +663,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				}
 				writeStreamHeaders()
 				if _, err := fmt.Fprint(c.Writer, sse); err != nil {
-					clientDisconnected = true
+					markOpenAIClientDisconnected(c, &clientDisconnected)
 					logger.L().Info("openai messages stream: client disconnected, continuing to drain upstream for billing",
 						zap.String("request_id", requestID),
 					)
@@ -877,7 +883,7 @@ func (s *OpenAIGatewayService) handleAnthropicStreamingResponse(
 				logger.L().Info("openai messages stream: client disconnected during keepalive",
 					zap.String("request_id", requestID),
 				)
-				clientDisconnected = true
+				markOpenAIClientDisconnected(c, &clientDisconnected)
 				continue
 			}
 			clientOutputStarted = true
