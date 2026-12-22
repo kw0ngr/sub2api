@@ -297,6 +297,10 @@ func (s *defaultOpenAIAccountScheduler) selectBySessionHash(
 	ctx context.Context,
 	req OpenAIAccountScheduleRequest,
 ) (*AccountSelectionResult, error) {
+	if useDeepSeekFlashPriority(req.Platform, req.RequestedModel) {
+		// 旧绑定只能在同一优先级内复用，不能跳过优选账号或直接排队。
+		return nil, nil
+	}
 	sessionHash := strings.TrimSpace(req.SessionHash)
 	if sessionHash == "" || s == nil || s.service == nil || s.service.cache == nil {
 		return nil, nil
@@ -756,6 +760,17 @@ func (s *defaultOpenAIAccountScheduler) selectByLoadBalance(
 		}
 		rankedRemaining := selectTopKOpenAICandidates(remaining, len(remaining))
 		selectionOrder = append(selectionOrder, buildOpenAIWeightedSelectionOrder(rankedRemaining, req)...)
+	}
+
+	if useDeepSeekFlashPriority(req.Platform, req.RequestedModel) {
+		// 完整候选集包含因负载或首字延迟落在 Top-K 之外的主渠道。
+		sort.SliceStable(selectionOrder, func(i, j int) bool {
+			a, b := selectionOrder[i].account, selectionOrder[j].account
+			if a.Priority != b.Priority {
+				return a.Priority < b.Priority
+			}
+			return a.ID == req.StickyAccountID && b.ID != req.StickyAccountID
+		})
 	}
 
 	for i := 0; i < len(selectionOrder); i++ {

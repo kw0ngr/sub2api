@@ -703,6 +703,10 @@ const DeepSeekFlash1214Alias = "deepseek-v4.1-flash-1214"
 // 日期是客户端兼容别名，不代表上游提供可固定的快照。
 var deepSeekFlashAlias = regexp.MustCompile(`(?i)^(?:(?:deepseek-(?:v4(?:\.1)?-)?flash|ds-4\.1-flash)(?:-(?:\d{4}|\d{8}|\d{4}-\d{2}-\d{2}))?|deepseek-v4-flash-vision-exp)$`)
 
+func useDeepSeekFlashPriority(platform, model string) bool {
+	return platform == PlatformDeepSeek && deepSeekFlashAlias.MatchString(strings.TrimSpace(model))
+}
+
 // OffersOfficialDeepSeekFlash1214 仅为可路由的官方账号补充目录，不覆盖显式映射。
 func (a *Account) OffersOfficialDeepSeekFlash1214() bool {
 	return a.normalizeOfficialDeepSeekFlashModel(DeepSeekFlash1214Alias) == "deepseek-flash" &&
