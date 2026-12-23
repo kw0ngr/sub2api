@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Wei-Shaw/sub2api/internal/domain"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -122,10 +123,11 @@ func normalizeBedrockModelID(modelID string) (normalized string, shouldAdjustReg
 		return "", false, false
 	}
 	if mapped, exists := domain.DefaultBedrockModelMapping[modelID]; exists {
-		return mapped, true, true
+		modelID = mapped
 	}
+	// 5.6 的默认推理配置是全局 ID，区域仅用于选择请求端点。
 	if isRegionalBedrockModelID(modelID) {
-		return modelID, true, true
+		return modelID, claude.Claude56ModelID(modelID) == "", true
 	}
 	if isLikelyBedrockModelID(modelID) {
 		return modelID, false, true
@@ -176,7 +178,7 @@ func BuildBedrockURL(region, modelID string, stream bool) string {
 // PrepareBedrockRequestBody 处理请求体以适配 Bedrock API
 //  1. 注入 anthropic_version
 //  2. 注入 anthropic_beta（从客户端 anthropic-beta 头解析）
-//  3. 移除 Bedrock 不支持的字段（model, stream, output_format, output_config）
+//  3. 移除 Bedrock 不支持的字段，5.6 保留 output_config.effort
 //  4. 移除工具定义中的 custom 字段（Claude Code 会发送 custom: {defer_loading: true}）
 //  5. 清理 cache_control 中 Bedrock 不支持的字段（scope, ttl）
 func PrepareBedrockRequestBody(body []byte, modelID string, betaHeader string) ([]byte, error) {
@@ -225,12 +227,20 @@ func PrepareBedrockRequestBodyWithTokens(body []byte, modelID string, betaTokens
 
 	// 转换 output_format（Bedrock Invoke 不支持此字段，但可将 schema 内联到最后一条 user message）
 	// 参考 litellm: _convert_output_format_to_inline_schema()
+	if claude.Claude56ModelID(modelID) != "" && !gjson.GetBytes(body, "output_format").Exists() {
+		if format := gjson.GetBytes(body, "output_config.format"); format.IsObject() {
+			body, _ = sjson.SetRawBytes(body, "output_format", []byte(format.Raw))
+		}
+	}
 	body = convertOutputFormatToInlineSchema(body)
 
-	// 移除 output_config 字段（Bedrock Invoke 不支持）
-	body, err = sjson.DeleteBytes(body, "output_config")
+	if effort := gjson.GetBytes(body, "output_config.effort"); effort.Type != gjson.Null && claude.Claude56ModelID(modelID) != "" {
+		body, err = sjson.SetRawBytes(body, "output_config", []byte(`{"effort":`+effort.Raw+`}`))
+	} else {
+		body, err = sjson.DeleteBytes(body, "output_config")
+	}
 	if err != nil {
-		return nil, fmt.Errorf("remove output_config field: %w", err)
+		return nil, fmt.Errorf("prepare output_config field: %w", err)
 	}
 
 	// 移除工具定义中的 custom 字段
@@ -240,14 +250,14 @@ func PrepareBedrockRequestBodyWithTokens(body []byte, modelID string, betaTokens
 
 	// 清理 cache_control 中 Bedrock 不支持的字段
 	body = sanitizeBedrockCacheControl(body, modelID)
-	body = sanitizeBedrockFableThinking(body, modelID)
+	body = sanitizeBedrockThinking(body, modelID)
 
 	return body, nil
 }
 
 // ResolveBedrockBetaTokens computes the final Bedrock beta token list before policy filtering.
 func ResolveBedrockBetaTokens(betaHeader string, body []byte, modelID string) []string {
-	betaTokens := parseAnthropicBetaHeader(betaHeader)
+	betaTokens := parseAnthropicBetaHeader(claude56CompatibleBeta(betaHeader, body, modelID))
 	betaTokens = autoInjectBedrockBetaTokens(betaTokens, body, modelID)
 	return filterBedrockBetaTokens(betaTokens)
 }
@@ -403,8 +413,9 @@ func isBedrockFable5(modelID string) bool {
 	return strings.Contains(strings.ToLower(modelID), "claude-fable-5")
 }
 
-func sanitizeBedrockFableThinking(body []byte, modelID string) []byte {
-	if !isBedrockFable5(modelID) {
+func sanitizeBedrockThinking(body []byte, modelID string) []byte {
+	is56 := claude.Claude56ModelID(modelID) != ""
+	if !isBedrockFable5(modelID) && !is56 {
 		return body
 	}
 	thinking := gjson.GetBytes(body, "thinking")
@@ -416,7 +427,7 @@ func sanitizeBedrockFableThinking(body []byte, modelID string) []byte {
 		body, _ = sjson.SetBytes(body, "thinking.type", "adaptive")
 		thinkingType = "adaptive"
 	}
-	if thinkingType == "adaptive" {
+	if thinkingType == "adaptive" || is56 {
 		body, _ = sjson.DeleteBytes(body, "thinking.budget_tokens")
 	}
 	return body

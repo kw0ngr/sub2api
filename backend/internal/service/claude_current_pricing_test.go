@@ -1,6 +1,7 @@
 package service
 
 import (
+	"os"
 	"testing"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
@@ -14,6 +15,8 @@ func TestCurrentClaudePricingFallbacksAndOverrides(t *testing.T) {
 	}{
 		{"claude-fable-5-2", 8, 40, .2, 10, 16},
 		{"claude-mythos-5-2", 8, 40, .2, 10, 16},
+		{"claude-opus-5-6", 4, 20, .2, 5, 8},
+		{"claude-sonnet-5-6", 2, 10, .1, 2.5, 4},
 		{"claude-opus-5-5", 4, 20, .2, 5, 8},
 		{"claude-sonnet-5-5", 2, 10, .1, 2.5, 4},
 		{"claude-haiku-5-5", .1, .5, .01, .125, .2},
@@ -44,4 +47,33 @@ func TestCurrentClaudePricingFallbacksAndOverrides(t *testing.T) {
 	require.Equal(t, 5.0, p.LongContextInputMultiplier)
 	require.Equal(t, 5.0, p.LongContextOutputMultiplier)
 	require.Zero(t, currentClaudeBillingPricing("claude-fable-5-2").LongContextInputThreshold)
+}
+
+func TestClaude56CatalogAndFallback(t *testing.T) {
+	data, err := os.ReadFile("../../resources/model-pricing/model_prices_and_context_window.json")
+	require.NoError(t, err)
+	s := &PricingService{}
+	s.pricingData, err = s.parsePricingData(data)
+	require.NoError(t, err)
+	for model, input := range map[string]float64{"claude-opus-5-6": 4e-6, "claude-sonnet-5-6": 2e-6} {
+		entry := s.pricingData[model]
+		require.NotNil(t, entry)
+		require.Equal(t, input, entry.InputCostPerToken)
+		require.InDelta(t, input/20, entry.CacheReadInputTokenCost, 1e-15)
+		require.Same(t, entry, s.GetModelPricing("publishers/anthropic/models/"+model+"-high"))
+	}
+	require.Same(t, s.pricingData["claude-opus-5-6"], s.GetModelPricing("anthropic/claude-opus-5.6"))
+	require.Equal(t, 2.0, s.pricingData["claude-opus-5-6"].FastMultiplier)
+	s.pricingData = map[string]*LiteLLMModelPricing{
+		"claude-opus-5": {InputCostPerToken: 9}, "claude-opus-5-5": {InputCostPerToken: 8},
+		"claude-sonnet-5-5": {InputCostPerToken: 7},
+	}
+	for _, catalog := range []*PricingService{nil, s} {
+		billing := NewBillingService(&config.Config{}, catalog)
+		for model, input := range map[string]float64{"claude-opus-5-6-medium": 4e-6, "anthropic/claude-sonnet-5.6-low": 2e-6} {
+			p, err := billing.GetModelPricing(model)
+			require.NoError(t, err)
+			require.Equal(t, input, p.InputPricePerToken)
+		}
+	}
 }

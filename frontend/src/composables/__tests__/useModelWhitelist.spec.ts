@@ -7,6 +7,14 @@ vi.mock('@/api/admin/accounts', () => ({
 import { buildModelMappingObject, getModelsByPlatform, getPresetMappingsByPlatform } from '../useModelWhitelist'
 
 describe('useModelWhitelist', () => {
+  it('Claude 5.6 使用原名和 Bedrock 全局配置，不加入 Antigravity', () => {
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      expect(getModelsByPlatform('anthropic').filter(model => model === id)).toHaveLength(1)
+      expect(getPresetMappingsByPlatform('anthropic')).toContainEqual(expect.objectContaining({ from: id, to: id }))
+      expect(getPresetMappingsByPlatform('bedrock')).toContainEqual(expect.objectContaining({ from: id, to: `global.anthropic.${id}` }))
+      expect(getModelsByPlatform('antigravity')).not.toContain(id)
+    }
+  })
   it('GPT-6.2 与 GPT-6.3 模型均有独立目录和原名映射', () => {
     const models = getModelsByPlatform('openai')
     const presets = getPresetMappingsByPlatform('openai')

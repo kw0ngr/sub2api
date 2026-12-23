@@ -51,6 +51,10 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		mappedModel = claude.NormalizeModelID(originalModel)
 	}
 	ccReq.Model = mappedModel
+	if err := validateClaude56Request(body, mappedModel); err != nil {
+		writeGatewayCCError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
+	}
 
 	// 2. Convert CC → Responses → Anthropic (chained conversion)
 	responsesReq, err := apicompat.ChatCompletionsToResponses(&ccReq)

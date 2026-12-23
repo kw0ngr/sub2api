@@ -53,6 +53,10 @@ func (s *GatewayService) ForwardAsResponses(
 		mappedModel = claude.NormalizeModelID(originalModel)
 	}
 	responsesReq.Model = mappedModel
+	if err := validateClaude56Request(body, mappedModel); err != nil {
+		writeResponsesError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
+	}
 
 	// 2. Convert Responses → Anthropic
 	anthropicReq, err := apicompat.ResponsesToAnthropicRequest(&responsesReq)

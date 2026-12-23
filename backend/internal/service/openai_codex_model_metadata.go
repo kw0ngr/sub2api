@@ -3,6 +3,7 @@ package service
 import (
 	"strings"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	openaiapi "github.com/Wei-Shaw/sub2api/internal/pkg/openai"
 )
 
@@ -134,7 +135,20 @@ func buildLocalCodexModelFromSpec(spec localCodexModelSpec, priority int) localC
 		model.DefaultVerbosity = "low"
 		model.DefaultReasoningSummary = "none"
 	}
+	claudeID := claude.Claude56ModelID(metadataID)
 	switch {
+	case claudeID != "":
+		for _, entry := range claude.DefaultModels {
+			if entry.ID == claudeID {
+				model.DisplayName = entry.DisplayName
+				break
+			}
+		}
+		model.ContextWindow = 1_000_000
+		model.MaxContextWindow = 1_000_000
+		model.InputModalities = []string{"text", "image"}
+		model.DefaultReasoningLevel = "medium"
+		model.SupportedReasoningLevels = localCodexReasoningLevels(claude.EffortLevelsForModel(metadataID)...)
 	case openAIModelSupportsMaxReasoning(baseModel):
 		model.DefaultReasoningLevel = "medium"
 		if baseModel == "gpt-5.6-sol" || baseModel == "gpt-6.1-sol" || baseModel == "gpt-6.2-sol" {

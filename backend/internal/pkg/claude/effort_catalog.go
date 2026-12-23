@@ -32,7 +32,23 @@ var effortFamilies = []struct {
 
 // UsesAdaptiveThinking identifies the fixed models whose signed history must survive bridging.
 func UsesAdaptiveThinking(model string) bool {
-	return IsOpus55(model) || IsSonnet55(model) || IsHaiku55(model) || IsFable52(model) || IsMythos52(model)
+	id := normalizeEffortModelID(model)
+	switch id {
+	case "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5-2":
+		return true
+	}
+	return isClaude56(id)
+}
+
+func isClaude56(id string) bool {
+	return id == "claude-opus-5-6" || id == "claude-sonnet-5-6"
+}
+
+func Claude56ModelID(model string) string {
+	if id := normalizeEffortModelID(model); isClaude56(id) {
+		return id
+	}
+	return ""
 }
 
 // EffortLevelsForModel returns the output_config.effort values accepted by a
@@ -99,7 +115,7 @@ func normalizeEffortModelID(model string) string {
 	}
 	if len(id) >= 9 {
 		suffix := id[len(id)-9:]
-		if suffix[0] == '-' {
+		if suffix[0] == '-' || suffix[0] == '@' {
 			digits := true
 			for _, r := range suffix[1:] {
 				if !unicode.IsDigit(r) {
@@ -111,6 +127,12 @@ func normalizeEffortModelID(model string) string {
 				id = id[:len(id)-9]
 			}
 		}
+	}
+	switch id {
+	case "claude-opus-5.6":
+		return "claude-opus-5-6"
+	case "claude-sonnet-5.6":
+		return "claude-sonnet-5-6"
 	}
 	return id
 }

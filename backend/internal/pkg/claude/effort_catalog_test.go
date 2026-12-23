@@ -6,6 +6,26 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestClaude56ModelID(t *testing.T) {
+	for model, id := range map[string]string{
+		"anthropic/claude-sonnet-5.6":        "claude-sonnet-5-6",
+		"models/claude-opus-5-6-thinking":    "claude-opus-5-6",
+		"global.anthropic.claude-opus-5-6":   "claude-opus-5-6",
+		"us-gov.anthropic.claude-sonnet-5-6": "claude-sonnet-5-6",
+		"claude-sonnet-5-6-20261221":         "claude-sonnet-5-6",
+		"claude-opus-5.6@20261221":           "claude-opus-5-6",
+	} {
+		require.Equal(t, id, Claude56ModelID(model))
+		require.Contains(t, DefaultModelIDs(), id)
+		require.True(t, UsesAdaptiveThinking(model))
+		require.Equal(t, []string{"low", "medium", "high", "xhigh", "max"}, EffortLevelsForModel(model))
+	}
+	for _, model := range []string{"claude-opus-5-60", "claude-sonnet-5-6-preview", "claude-opus-5-6@latest", "gpt-5.6-sol"} {
+		require.Empty(t, Claude56ModelID(model))
+		require.False(t, UsesAdaptiveThinking(model))
+	}
+}
+
 func TestEffortLevelsForModel(t *testing.T) {
 	t.Parallel()
 

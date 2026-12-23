@@ -141,6 +141,24 @@ describe('UseKeyModal', () => {
     expect(codeBlock.text()).not.toContain('"name": "GPT-5.4 Nano"')
   })
 
+  it('renders adaptive Claude 5.6 variants for Anthropic in OpenCode', async () => {
+    const wrapper = mount(UseKeyModal, {
+      props: { show: true, apiKey: 'sk-test', baseUrl: 'https://example.com/v1', platform: 'anthropic' },
+      global: { stubs: { BaseDialog: { template: '<div><slot /></div>' }, Icon: true } }
+    })
+    const tab = wrapper.findAll('button').find(b => b.text().includes('keys.useKeyModal.cliTabs.opencode'))
+    await tab!.trigger('click')
+    const { models } = JSON.parse(wrapper.get('pre code').text()).provider.anthropic
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6']) {
+      const model = models[id]
+      expect(model.limit).toEqual({ context: 1000000, output: 128000 })
+      expect(model.options).toEqual({ thinking: { type: 'adaptive' }, effort: 'medium' })
+      for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+        expect(model.variants[effort]).toEqual({ effort })
+      }
+    }
+  })
+
   it('renders Claude Fable 5 OpenCode config with adaptive thinking', async () => {
     const wrapper = mount(UseKeyModal, {
       props: {
@@ -176,6 +194,7 @@ describe('UseKeyModal', () => {
     expect(claudeConfig).toBeDefined()
     const parsed = JSON.parse(claudeConfig!)
     const fable = parsed.provider['antigravity-claude'].models['claude-fable-5']
+    expect(parsed.provider['antigravity-claude'].models).not.toHaveProperty('claude-opus-5-6')
 
     expect(fable.name).toBe('Claude Fable 5')
     expect(fable.limit).toEqual({ context: 1048576, output: 128000 })

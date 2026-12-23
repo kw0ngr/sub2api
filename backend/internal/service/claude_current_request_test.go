@@ -4,17 +4,20 @@ package service
 
 import (
 	"context"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
 )
 
 func TestCurrentClaudePreservesSignedThinkingOnFirstAttempt(t *testing.T) {
-	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5-2"} {
+	for _, model := range []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		body := []byte(`{"model":"` + model + `","thinking":{"type":"adaptive"},"output_config":{"effort":"xhigh"},"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"","signature":"upstream-signature"},{"type":"text","text":"progress"}]}]}`)
 		require.Equal(t, body, FilterThinkingBlocksForModel(body, model), model)
 		require.Equal(t, "xhigh", gjson.GetBytes(NormalizeClaudeOutputEffortInBody(body), "output_config.effort").String(), model)
@@ -23,6 +26,115 @@ func TestCurrentClaudePreservesSignedThinkingOnFirstAttempt(t *testing.T) {
 		require.JSONEq(t, `[{"type":"text","text":"progress"}]`, retry.Get("messages.0.content").Raw, model)
 		require.Equal(t, "xhigh", retry.Get("output_config.effort").String(), model)
 	}
+}
+
+func TestClaude56RequestSettings(t *testing.T) {
+	for id, name := range map[string]string{"claude-opus-5-6": "Claude Opus 5.6", "claude-sonnet-5-6": "Claude Sonnet 5.6"} {
+		model := buildLocalCodexModelFromSpec(localCodexModelSpec{Slug: "alias", MetadataID: id}, 1)
+		require.Equal(t, name, model.DisplayName)
+		require.Equal(t, 1000000, model.ContextWindow)
+		require.Equal(t, "medium", model.DefaultReasoningLevel)
+		require.Len(t, model.SupportedReasoningLevels, 5)
+		payload, err := createTestPayload(id)
+		require.NoError(t, err)
+		require.NotContains(t, payload, "temperature")
+		body, _ := normalizeClaudeOAuthRequestBody([]byte(`{"messages":[{"role":"user","content":"hi"}]}`), id, claudeOAuthNormalizeOptions{})
+		require.False(t, gjson.GetBytes(body, "temperature").Exists())
+		require.NoError(t, validateClaude56Request(body, id))
+		require.NoError(t, validateClaude56Request([]byte(`{"temperature":null,"top_p":null,"top_k":null,"thinking":{"type":"adaptive","budget_tokens":null},"output_config":{"effort":"xhigh"}}`), id))
+		for _, input := range []string{
+			`{"thinking":{"type":"disabled"}}`, `{"thinking":{"type":"between_tools"}}`, `{"thinking":{"type":"enabled"}}`,
+			`{"thinking":{"type":"adaptive","budget_tokens":10}}`, `{"tool_choice":{"type":"any"}}`, `{"output_config":{"effort":"none"}}`,
+			`{"temperature":1}`, `{"temperature":0}`, `{"top_p":0.99}`, `{"top_k":1}`,
+		} {
+			require.Error(t, validateClaude56Request([]byte(input), id), input)
+		}
+		for _, tool := range []string{"computer_toolset_20260801", "browser_toolset_20260801"} {
+			header := http.Header{"Anthropic-Beta": {"keep," + claude.BetaFineGrainedToolStreaming}}
+			tools := []byte(`{"tools":[{"type":"` + tool + `"}]}`)
+			filterClaude56ToolsetBeta(header, tools, id)
+			require.Equal(t, "keep", getHeaderRaw(header, "anthropic-beta"))
+			require.NotContains(t, ResolveBedrockBetaTokens(claude.BetaFineGrainedToolStreaming, tools, "global.anthropic."+id), claude.BetaFineGrainedToolStreaming)
+			require.Contains(t, ResolveBedrockBetaTokens(claude.BetaFineGrainedToolStreaming, tools, "claude-opus-4-6"), claude.BetaFineGrainedToolStreaming)
+		}
+	}
+}
+
+func TestClaude56AliasReturns400WithoutUpstream(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		account := &Account{Platform: PlatformAnthropic, Type: AccountTypeAPIKey, Credentials: map[string]any{
+			"model_mapping": map[string]any{"alias": model},
+		}}
+		for _, route := range deepSeekCompatTestRoutes() {
+			body := strings.Replace(route.body, `"deepseek-v4-flash"`, `"alias","top_k":1`, 1)
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			_, err := route.forward(&GatewayService{}, context.Background(), c, account, []byte(body), &ParsedRequest{})
+			require.ErrorContains(t, err, "top_k")
+			require.Equal(t, 400, rec.Code)
+		}
+		for _, passthrough := range []bool{false, true} {
+			account.Extra = map[string]any{"anthropic_passthrough": passthrough}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest("POST", "/v1/messages", nil)
+			body := []byte(`{"model":"alias","temperature":1,"messages":[{"role":"user","content":"hi"}]}`)
+			_, err := (&GatewayService{}).Forward(context.Background(), c, account, &ParsedRequest{Model: "alias", Body: body})
+			require.ErrorContains(t, err, "temperature")
+			require.Equal(t, 400, rec.Code)
+		}
+	}
+}
+
+func TestClaude56Bedrock(t *testing.T) {
+	for _, id := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		global := "global.anthropic." + id
+		account := &Account{Platform: PlatformAnthropic, Type: AccountTypeBedrock, Credentials: map[string]any{"aws_region": "eu-west-1"}}
+		for _, req := range []string{id, global, "us.anthropic." + id} {
+			resolved, ok := ResolveBedrockModelID(account, req)
+			require.True(t, ok)
+			if req == id {
+				req = global
+			}
+			require.Equal(t, req, resolved)
+		}
+		body := []byte(`{"model":"alias","messages":[{"role":"user","content":"hi"}],"thinking":{"type":"enabled","budget_tokens":2048},"output_config":{"effort":"medium","format":{"type":"json_schema","schema":{"type":"object"}}}}`)
+		out, err := PrepareBedrockRequestBody(body, global, "")
+		require.NoError(t, err)
+		require.NoError(t, validateClaude56Request(out, global))
+		require.JSONEq(t, `{"type":"adaptive"}`, gjson.GetBytes(out, "thinking").Raw)
+		require.JSONEq(t, `{"effort":"medium"}`, gjson.GetBytes(out, "output_config").Raw)
+		require.Contains(t, gjson.GetBytes(out, "messages.0.content.1.text").String(), `"type":"object"`)
+		out, err = PrepareBedrockRequestBody([]byte(`{"thinking":{"type":"disabled"},"output_config":{"effort":null}}`), global, "")
+		require.NoError(t, err)
+		require.False(t, gjson.GetBytes(out, "output_config").Exists())
+		require.Error(t, validateClaude56Request(out, global))
+	}
+}
+
+func TestClaude56FastBilling(t *testing.T) {
+	const opus = "claude-opus-5-6"
+	body := []byte(`{"speed":"fast"}`)
+	require.Nil(t, claude56FastTier(body, "claude-sonnet-5-6", "fast"))
+	require.Nil(t, claude56FastTier(nil, opus, "fast"))
+	require.Nil(t, claude56FastTier(body, opus, "standard"))
+	s := &GatewayService{billingService: NewBillingService(&config.Config{}, nil)}
+	for _, parse := range []func(string, *ClaudeUsage){s.parseSSEUsage, s.parseSSEUsagePassthrough} {
+		var usage ClaudeUsage
+		parse(`{"type":"message_start","message":{"usage":{"speed":"fast","input_tokens":100}}}`, &usage)
+		parse(`{"type":"message_delta","usage":{"output_tokens":10}}`, &usage)
+		require.Equal(t, "fast", usage.Speed)
+		parse(`{"type":"message_delta","usage":{"speed":"standard"}}`, &usage)
+		require.Equal(t, "standard", usage.Speed)
+	}
+	usage := parseClaudeUsageFromResponseBody([]byte(`{"usage":{"speed":"fast","input_tokens":100,"output_tokens":10,"cache_read_input_tokens":1000}}`))
+	require.Equal(t, "fast", usage.Speed)
+	result := &ForwardResult{UpstreamModel: opus, Usage: *usage, ServiceTier: claude56FastTier(body, opus, usage.Speed)}
+	cost := s.calculateRecordUsageCost(context.Background(), result, &APIKey{}, opus, 1, &recordUsageOpts{})
+	require.InDelta(t, 0.0016, cost.TotalCost, 1e-12)
+	result.ServiceTier = claude56FastTier(body, opus, "standard")
+	cost = s.calculateRecordUsageCost(context.Background(), result, &APIKey{}, opus, 1, &recordUsageOpts{})
+	require.InDelta(t, 0.0008, cost.TotalCost, 1e-12)
 }
 
 func TestCurrentClaudeSignatureRetry(t *testing.T) {

@@ -634,13 +634,14 @@ type AccountSelectionResult struct {
 
 // ClaudeUsage 表示Claude API返回的usage信息
 type ClaudeUsage struct {
-	InputTokens              int `json:"input_tokens"`
-	OutputTokens             int `json:"output_tokens"`
-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
-	CacheCreation5mTokens    int // 5分钟缓存创建token（来自嵌套 cache_creation 对象）
-	CacheCreation1hTokens    int // 1小时缓存创建token（来自嵌套 cache_creation 对象）
-	ImageOutputTokens        int `json:"image_output_tokens,omitempty"`
+	Speed                    string `json:"speed,omitempty"`
+	InputTokens              int    `json:"input_tokens"`
+	OutputTokens             int    `json:"output_tokens"`
+	CacheCreationInputTokens int    `json:"cache_creation_input_tokens"`
+	CacheReadInputTokens     int    `json:"cache_read_input_tokens"`
+	CacheCreation5mTokens    int    // 5分钟缓存创建token（来自嵌套 cache_creation 对象）
+	CacheCreation1hTokens    int    // 1小时缓存创建token（来自嵌套 cache_creation 对象）
+	ImageOutputTokens        int    `json:"image_output_tokens,omitempty"`
 }
 
 // ForwardResult 转发结果
@@ -659,6 +660,7 @@ type ForwardResult struct {
 	FirstTokenMs                  *int // 首字时间（流式请求）
 	ClientDisconnect              bool // 客户端是否在流式传输过程中断开
 	ReasoningEffort               *string
+	ServiceTier                   *string
 
 	// 图片生成计费字段（图片生成模型使用）
 	ImageCount int    // 生成的图片数量
@@ -4765,6 +4767,13 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		logger.LegacyPrintf("service.gateway", "Model mapping applied: %s -> %s (account: %s, source=%s)", originalModel, mappedModel, account.Name, mappingSource)
 	}
 
+	if account.Platform == PlatformAnthropic {
+		// OAuth 规范化会移除采样参数，按映射后的模型校验原始输入。
+		if err := validateClaude56Request(parsed.Body, mappedModel); err != nil {
+			writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return nil, err
+		}
+	}
 	if s.shouldInjectAnthropicCacheTTL1h(ctx, account) {
 		body = injectAnthropicCacheControlTTL1h(body)
 	}
@@ -5308,6 +5317,7 @@ func (s *GatewayService) Forward(ctx context.Context, c *gin.Context, account *A
 		Usage:            *usage,
 		Model:            originalModel, // 使用原始模型用于计费和日志
 		UpstreamModel:    mappedModel,
+		ServiceTier:      claude56FastTier(body, mappedModel, usage.Speed),
 		Stream:           reqStream,
 		Duration:         time.Since(startTime),
 		FirstTokenMs:     firstTokenMs,
@@ -5349,6 +5359,10 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 	account *Account,
 	input anthropicPassthroughForwardInput,
 ) (*ForwardResult, error) {
+	if err := validateClaude56Request(input.Body, input.RequestModel); err != nil {
+		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
+	}
 	token, tokenType, err := s.GetAccessToken(ctx, account)
 	if err != nil {
 		return nil, err
@@ -5641,6 +5655,7 @@ func (s *GatewayService) forwardAnthropicAPIKeyPassthroughWithInput(
 		Usage:            *usage,
 		Model:            input.OriginalModel,
 		UpstreamModel:    input.RequestModel,
+		ServiceTier:      claude56FastTier(input.Body, input.RequestModel, usage.Speed),
 		Stream:           input.RequestStream,
 		Duration:         time.Since(input.StartTime),
 		FirstTokenMs:     firstTokenMs,
@@ -5775,6 +5790,7 @@ func (s *GatewayService) buildUpstreamRequestAnthropicAPIKeyPassthrough(
 		glmZCodeStrongMimic = s.settingService.IsGLMZCodeStrongMimicEnabled(ctx)
 	}
 	applyGLMZCodeMimicHeaders(req, account, glmZCodeStrongMimic)
+	filterClaude56ToolsetBeta(req.Header, body, gjson.GetBytes(body, "model").String())
 
 	return req, nil
 }
@@ -6051,6 +6067,7 @@ func (s *GatewayService) parseSSEUsagePassthrough(data string, usage *ClaudeUsag
 	case "message_start":
 		msgUsage := parsed.Get("message.usage")
 		if msgUsage.Exists() {
+			usage.Speed = msgUsage.Get("speed").String()
 			usage.InputTokens = int(msgUsage.Get("input_tokens").Int())
 			if n := msgUsage.Get("output_tokens").Int(); n > 0 {
 				usage.OutputTokens = int(n)
@@ -6069,6 +6086,9 @@ func (s *GatewayService) parseSSEUsagePassthrough(data string, usage *ClaudeUsag
 	case "message_delta":
 		deltaUsage := parsed.Get("usage")
 		if deltaUsage.Exists() {
+			if speed := deltaUsage.Get("speed").String(); speed != "" {
+				usage.Speed = speed
+			}
 			if v := deltaUsage.Get("input_tokens").Int(); v > 0 {
 				usage.InputTokens = int(v)
 			}
@@ -6127,6 +6147,7 @@ func parseClaudeUsageFromResponseBody(body []byte) *ClaudeUsage {
 		return usage
 	}
 
+	usage.Speed = usageNode.Get("speed").String()
 	usage.InputTokens = int(usageNode.Get("input_tokens").Int())
 	usage.OutputTokens = int(usageNode.Get("output_tokens").Int())
 	usage.CacheCreationInputTokens = int(usageNode.Get("cache_creation_input_tokens").Int())
@@ -6258,6 +6279,10 @@ func (s *GatewayService) forwardBedrock(
 	bedrockBody, err := PrepareBedrockRequestBodyWithTokens(body, mappedModel, betaTokens)
 	if err != nil {
 		return nil, fmt.Errorf("prepare bedrock request body: %w", err)
+	}
+	if err := validateClaude56Request(bedrockBody, mappedModel); err != nil {
+		writeAnthropicError(c, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, err
 	}
 
 	proxyURL := ""
@@ -6837,6 +6862,7 @@ func (s *GatewayService) buildUpstreamRequest(ctx context.Context, c *gin.Contex
 		}
 	}
 
+	filterClaude56ToolsetBeta(req.Header, body, modelID)
 	if tokenType == "oauth" {
 		if uid := gjson.GetBytes(body, "metadata.user_id").String(); uid != "" {
 			if parsed := ParseMetadataUserID(uid); parsed != nil {
@@ -8315,6 +8341,7 @@ func (s *GatewayService) parseSSEUsage(data string, usage *ClaudeUsage) {
 }
 
 type sseUsagePatch struct {
+	speed                    string
 	inputTokens              int
 	hasInputTokens           bool
 	outputTokens             int
@@ -8344,6 +8371,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		}
 
 		patch := &sseUsagePatch{}
+		patch.speed, _ = usageObj["speed"].(string)
 		patch.hasInputTokens = true
 		if v, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok {
 			patch.inputTokens = v
@@ -8379,6 +8407,7 @@ func (s *GatewayService) extractSSEUsagePatch(event map[string]any) *sseUsagePat
 		}
 
 		patch := &sseUsagePatch{}
+		patch.speed, _ = usageObj["speed"].(string)
 		if v, ok := parseSSEUsageInt(usageObj["input_tokens"]); ok && v > 0 {
 			patch.inputTokens = v
 			patch.hasInputTokens = true
@@ -8416,6 +8445,9 @@ func mergeSSEUsagePatch(usage *ClaudeUsage, patch *sseUsagePatch) {
 		return
 	}
 
+	if patch.speed != "" {
+		usage.Speed = patch.speed
+	}
 	if patch.hasInputTokens {
 		usage.InputTokens = patch.inputTokens
 	}
@@ -9379,6 +9411,9 @@ func (s *GatewayService) calculateTokenCost(
 		logger.LegacyPrintf("service.gateway", "Calculate cost failed: %v", err)
 		return &CostBreakdown{ActualCost: 0}
 	}
+	if result.ServiceTier != nil && *result.ServiceTier == "fast" && claude.Claude56ModelID(result.UpstreamModel) == "claude-opus-5-6" {
+		applyCostBreakdownMultiplier(cost, s.billingService.claude56FastMultiplier(result.UpstreamModel))
+	}
 	return cost
 }
 
@@ -9414,6 +9449,7 @@ func (s *GatewayService) buildRecordUsageLog(
 		UpstreamResponseModel: optionalTrimmedStringPtr(result.UpstreamResponseModel),
 		UpstreamModelMismatch: upstreamModelMismatch(sentModel, result.UpstreamResponseModel),
 		ReasoningEffort:       result.ReasoningEffort,
+		ServiceTier:           result.ServiceTier,
 		InboundEndpoint:       optionalTrimmedStringPtr(input.InboundEndpoint),
 		UpstreamEndpoint:      optionalTrimmedStringPtr(input.UpstreamEndpoint),
 		ProjectKey:            optionalTrimmedStringPtr(projectKey),
@@ -10014,6 +10050,7 @@ func (s *GatewayService) buildCountTokensRequestAnthropicAPIKeyPassthrough(
 		}
 	}
 
+	filterClaude56ToolsetBeta(req.Header, body, gjson.GetBytes(body, "model").String())
 	return req, nil
 }
 
@@ -10219,6 +10256,7 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 		}
 	}
 
+	filterClaude56ToolsetBeta(req.Header, body, modelID)
 	if tokenType == "oauth" {
 		if uid := gjson.GetBytes(body, "metadata.user_id").String(); uid != "" {
 			if parsed := ParseMetadataUserID(uid); parsed != nil {

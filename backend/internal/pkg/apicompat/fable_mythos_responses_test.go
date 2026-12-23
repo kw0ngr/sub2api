@@ -44,8 +44,24 @@ func TestFableMythos52ResponsesAdaptiveThinking(t *testing.T) {
 	}
 }
 
-func TestFableMythos52SignedThinkingResponsesRoundTrip(t *testing.T) {
-	for _, model := range []string{"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"} {
+func TestClaude56ResponsesAdaptiveThinking(t *testing.T) {
+	for _, model := range []string{"claude-opus-5-6", "claude-sonnet-5-6"} {
+		req := ResponsesRequest{Model: model, Input: json.RawMessage(`"hi"`)}
+		out, err := ResponsesToAnthropicRequest(&req)
+		require.NoError(t, err)
+		require.Equal(t, "medium", out.OutputConfig.Effort)
+		require.Equal(t, &AnthropicThinking{Type: "adaptive"}, out.Thinking)
+		for _, settings := range []string{`"top_p":0.99`, `"temperature":1`, `"tool_choice":"required"`, `"reasoning":{"effort":"none"}`} {
+			var invalid ResponsesRequest
+			require.NoError(t, json.Unmarshal([]byte(`{"model":"`+model+`","input":"hi",`+settings+`}`), &invalid))
+			_, err := ResponsesToAnthropicRequest(&invalid)
+			require.Error(t, err, settings)
+		}
+	}
+}
+
+func TestClaudeSignedThinkingResponsesRoundTrip(t *testing.T) {
+	for _, model := range []string{"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		for _, block := range []AnthropicContentBlock{
 			{Type: "thinking", Thinking: "", Signature: "upstream-signed-block"},
 			{Type: "redacted_thinking", Data: "upstream-redacted-block"},
@@ -113,8 +129,8 @@ func TestFableMythos52DoesNotChangeOlderModelConversion(t *testing.T) {
 	}
 }
 
-func TestFableMythos52StreamPreservesThinking(t *testing.T) {
-	for _, model := range []string{"claude-fable-5-2", "claude-mythos-5-2"} {
+func TestClaudeStreamPreservesThinking(t *testing.T) {
+	for _, model := range []string{"claude-fable-5-2", "claude-mythos-5-2", "claude-opus-5-6", "claude-sonnet-5-6"} {
 		state := NewAnthropicEventToResponsesState()
 		AnthropicEventToResponsesEvents(&AnthropicStreamEvent{Type: "message_start", Message: &AnthropicResponse{Model: model}}, state)
 		require.True(t, state.PreserveThinkingSignatures)
