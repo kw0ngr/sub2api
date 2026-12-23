@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"time"
@@ -153,6 +154,9 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 		ev.Message = sanitizeUpstreamErrorMessage(ev.Message)
 	}
 
+	v, _ := c.Get(OpsUpstreamErrorsKey)
+	existing, _ := v.([]*OpsUpstreamErrorEvent)
+
 	// If the caller didn't explicitly pass upstream request body but the gateway
 	// stored it on the context, attach it so ops can retry this specific attempt.
 	if ev.UpstreamRequestBody == "" {
@@ -161,15 +165,8 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 			case string:
 				ev.UpstreamRequestBody = strings.TrimSpace(raw)
 			case []byte:
-				ev.UpstreamRequestBody = strings.TrimSpace(string(raw))
+				ev.UpstreamRequestBody = retryRequestBody(raw, existing)
 			}
-		}
-	}
-
-	var existing []*OpsUpstreamErrorEvent
-	if v, ok := c.Get(OpsUpstreamErrorsKey); ok {
-		if arr, ok := v.([]*OpsUpstreamErrorEvent); ok {
-			existing = arr
 		}
 	}
 
@@ -178,6 +175,18 @@ func appendOpsUpstreamError(c *gin.Context, ev OpsUpstreamErrorEvent) {
 	c.Set(OpsUpstreamErrorsKey, existing)
 
 	checkSkipMonitoringForUpstreamEvent(c, &evCopy)
+}
+
+func retryRequestBody(raw []byte, events []*OpsUpstreamErrorEvent) string {
+	raw = bytes.TrimSpace(raw)
+	// 换号时模型映射可能变化，只有内容相同才复用上一次的不可变快照。
+	if n := len(events); n > 0 {
+		last := events[n-1]
+		if last != nil && last.UpstreamRequestBody == string(raw) {
+			return last.UpstreamRequestBody
+		}
+	}
+	return string(raw)
 }
 
 // AppendOpsUpstreamError records an upstream-attempt diagnostic from handler-level

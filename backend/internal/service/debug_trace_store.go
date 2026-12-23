@@ -1,6 +1,8 @@
 package service
 
 import (
+	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,12 +82,22 @@ type DebugTraceFilter struct {
 	OnlyFallback bool
 }
 
+type debugTraceEntry struct {
+	id        string
+	createdAt time.Time
+	data      []byte
+}
+
+func (e debugTraceEntry) size() int {
+	return cap(e.data) + len(e.id)
+}
+
 type debugTraceStore struct {
 	mu         sync.RWMutex
-	items      []*DebugTrace
-	next       int
-	count      int
+	items      []debugTraceEntry
 	maxEntries int
+	maxBytes   int
+	usedBytes  int
 	ttl        time.Duration
 	seq        atomic.Uint64
 }
@@ -98,8 +110,9 @@ func newDebugTraceStore(maxEntries int, ttl time.Duration) *debugTraceStore {
 		ttl = defaultDebugTraceTTL
 	}
 	return &debugTraceStore{
-		items:      make([]*DebugTrace, maxEntries),
+		items:      make([]debugTraceEntry, 0, maxEntries),
 		maxEntries: maxEntries,
+		maxBytes:   32 << 20,
 		ttl:        ttl,
 	}
 }
@@ -126,24 +139,65 @@ func (s *debugTraceStore) Add(trace *DebugTrace) {
 	if s == nil || trace == nil {
 		return
 	}
-	entry := cloneDebugTrace(trace)
-	if entry == nil {
-		return
-	}
+	entry := *trace
+	now := time.Now()
 	if entry.CreatedAt.IsZero() {
-		entry.CreatedAt = time.Now()
+		entry.CreatedAt = now
+	}
+	if now.Sub(entry.CreatedAt) >= s.ttl {
+		return
 	}
 	if strings.TrimSpace(entry.ID) == "" {
 		entry.ID = "dbg_" + strconv.FormatUint(s.seq.Add(1), 10)
 	}
 
+	// 重试落库仍需原始事件，调试缓存只保留元数据和独立的预览。
+	entry.UpstreamErrors = make([]*OpsUpstreamErrorEvent, 0, len(trace.UpstreamErrors))
+	for _, event := range trace.UpstreamErrors {
+		if event == nil {
+			continue
+		}
+		meta := *event
+		meta.UpstreamRequestBody = ""
+		meta.UpstreamResponseBody = ""
+		entry.UpstreamErrors = append(entry.UpstreamErrors, &meta)
+	}
+	// 序列化切断子串对大请求缓冲区的引用，按实际缓冲区容量限制缓存。
+	data, err := json.Marshal(&entry)
+	if err != nil {
+		return
+	}
+	item := debugTraceEntry{id: strings.Clone(entry.ID), createdAt: entry.CreatedAt, data: data}
+	if item.size() > s.maxBytes {
+		return
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if len(s.items) == 0 {
+		time.AfterFunc(min(s.ttl, time.Minute), s.expire)
+	}
+	for len(s.items) >= s.maxEntries || s.usedBytes+item.size() > s.maxBytes {
+		s.usedBytes -= s.items[0].size()
+		s.items = slices.Delete(s.items, 0, 1)
+	}
+	s.items = append(s.items, item)
+	s.usedBytes += item.size()
+}
 
-	s.items[s.next] = entry
-	s.next = (s.next + 1) % s.maxEntries
-	if s.count < s.maxEntries {
-		s.count++
+func (s *debugTraceStore) expire() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := time.Now()
+	s.items = slices.DeleteFunc(s.items, func(item debugTraceEntry) bool {
+		if now.Sub(item.createdAt) < s.ttl {
+			return false
+		}
+		s.usedBytes -= item.size()
+		return true
+	})
+	if len(s.items) > 0 {
+		time.AfterFunc(min(s.ttl, time.Minute), s.expire)
 	}
 }
 
@@ -151,26 +205,18 @@ func (s *debugTraceStore) Get(id string) (*DebugTrace, bool) {
 	if s == nil || strings.TrimSpace(id) == "" {
 		return nil, false
 	}
-	now := time.Now()
-
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	for _, item := range s.iterLocked() {
-		if item == nil {
-			continue
-		}
-		if now.Sub(item.CreatedAt) > s.ttl {
-			continue
-		}
-		if item.ID == id {
-			return cloneDebugTrace(item), true
-		}
+	items := s.list(DebugTraceFilter{Limit: 1}, id)
+	if len(items) == 0 {
+		return nil, false
 	}
-	return nil, false
+	return items[0], true
 }
 
 func (s *debugTraceStore) List(filter DebugTraceFilter) []*DebugTrace {
+	return s.list(filter, "")
+}
+
+func (s *debugTraceStore) list(filter DebugTraceFilter, id string) []*DebugTrace {
 	if s == nil {
 		return nil
 	}
@@ -181,43 +227,26 @@ func (s *debugTraceStore) List(filter DebugTraceFilter) []*DebugTrace {
 	if limit > 500 {
 		limit = 500
 	}
-	now := time.Now()
 
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-
-	result := make([]*DebugTrace, 0, min(limit, s.count))
-	for _, item := range s.iterLocked() {
-		if item == nil {
+	items := slices.Clone(s.items)
+	s.mu.RUnlock()
+	now := time.Now()
+	result := make([]*DebugTrace, 0, min(limit, len(items)))
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if now.Sub(item.createdAt) >= s.ttl || (id != "" && id != item.id) {
 			continue
 		}
-		if now.Sub(item.CreatedAt) > s.ttl {
-			continue
+		var trace DebugTrace
+		if json.Unmarshal(item.data, &trace) == nil && matchDebugTraceFilter(&trace, filter) {
+			result = append(result, &trace)
 		}
-		if !matchDebugTraceFilter(item, filter) {
-			continue
-		}
-		result = append(result, cloneDebugTrace(item))
-		if len(result) >= limit {
+		if len(result) == limit {
 			break
 		}
 	}
 	return result
-}
-
-func (s *debugTraceStore) iterLocked() []*DebugTrace {
-	if s.count == 0 {
-		return nil
-	}
-	out := make([]*DebugTrace, 0, s.count)
-	for i := 0; i < s.count; i++ {
-		idx := s.next - 1 - i
-		if idx < 0 {
-			idx += s.maxEntries
-		}
-		out = append(out, s.items[idx])
-	}
-	return out
 }
 
 func matchDebugTraceFilter(item *DebugTrace, filter DebugTraceFilter) bool {
@@ -250,81 +279,4 @@ func matchDebugTraceFilter(item *DebugTrace, filter DebugTraceFilter) bool {
 		}
 	}
 	return true
-}
-
-func cloneDebugTrace(in *DebugTrace) *DebugTrace {
-	if in == nil {
-		return nil
-	}
-	out := *in
-	out.UserID = cloneInt64Ptr(in.UserID)
-	out.APIKeyID = cloneInt64Ptr(in.APIKeyID)
-	out.AccountID = cloneInt64Ptr(in.AccountID)
-	out.GroupID = cloneInt64Ptr(in.GroupID)
-	out.UpstreamStatusCode = cloneIntPtr(in.UpstreamStatusCode)
-	out.RequestBodyBytes = cloneIntPtr(in.RequestBodyBytes)
-	out.RequestBodyPreviewJSON = cloneStringPtr(in.RequestBodyPreviewJSON)
-	out.ResponseBodyPreview = cloneStringPtr(in.ResponseBodyPreview)
-	out.RequestHeadersJSON = cloneStringPtr(in.RequestHeadersJSON)
-	out.AccountSwitchCount = cloneIntPtr(in.AccountSwitchCount)
-	out.StickySessionHit = cloneBoolPtr(in.StickySessionHit)
-	out.StickyPreviousHit = cloneBoolPtr(in.StickyPreviousHit)
-	out.AuthLatencyMs = cloneInt64Ptr(in.AuthLatencyMs)
-	out.RoutingLatencyMs = cloneInt64Ptr(in.RoutingLatencyMs)
-	out.UpstreamLatencyMs = cloneInt64Ptr(in.UpstreamLatencyMs)
-	out.ResponseLatencyMs = cloneInt64Ptr(in.ResponseLatencyMs)
-	out.TimeToFirstTokenMs = cloneInt64Ptr(in.TimeToFirstTokenMs)
-	if len(in.RequestBodyTruncatedPaths) > 0 {
-		out.RequestBodyTruncatedPaths = append([]string(nil), in.RequestBodyTruncatedPaths...)
-	}
-	if len(in.UpstreamErrors) > 0 {
-		out.UpstreamErrors = make([]*OpsUpstreamErrorEvent, 0, len(in.UpstreamErrors))
-		for _, item := range in.UpstreamErrors {
-			if item == nil {
-				continue
-			}
-			copyItem := *item
-			out.UpstreamErrors = append(out.UpstreamErrors, &copyItem)
-		}
-	}
-	return &out
-}
-
-func cloneStringPtr(in *string) *string {
-	if in == nil {
-		return nil
-	}
-	out := *in
-	return &out
-}
-
-func cloneIntPtr(in *int) *int {
-	if in == nil {
-		return nil
-	}
-	out := *in
-	return &out
-}
-
-func cloneInt64Ptr(in *int64) *int64 {
-	if in == nil {
-		return nil
-	}
-	out := *in
-	return &out
-}
-
-func cloneBoolPtr(in *bool) *bool {
-	if in == nil {
-		return nil
-	}
-	out := *in
-	return &out
-}
-
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

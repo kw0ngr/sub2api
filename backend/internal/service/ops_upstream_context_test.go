@@ -66,3 +66,22 @@ func TestAppendOpsUpstreamError_UsesRequestBodyStringFromContext(t *testing.T) {
 	require.Len(t, events, 1)
 	require.Equal(t, `{"model":"gpt-4"}`, events[0].UpstreamRequestBody)
 }
+
+func TestAppendOpsUpstreamError_RetrySnapshots(t *testing.T) {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	raw := []byte(` {"model":"first"} `)
+	setOpsUpstreamRequestBody(c, raw)
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{})
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{})
+	copy(raw, ` {"model":"other"} `)
+	appendOpsUpstreamError(c, OpsUpstreamErrorEvent{})
+	events := c.MustGet(OpsUpstreamErrorsKey).([]*OpsUpstreamErrorEvent)
+	require.Equal(t, `{"model":"first"}`, events[0].UpstreamRequestBody)
+	require.Equal(t, events[0].UpstreamRequestBody, events[1].UpstreamRequestBody)
+	require.Equal(t, `{"model":"other"}`, events[2].UpstreamRequestBody)
+	require.Zero(t, testing.AllocsPerRun(100, func() {
+		if retryRequestBody(raw, events) != events[2].UpstreamRequestBody {
+			t.Fatal("unexpected retry body")
+		}
+	}))
+}
